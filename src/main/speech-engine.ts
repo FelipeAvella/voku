@@ -92,6 +92,7 @@ export class SpeechEngine {
   private supportsVocabulary = false;
 
   private loadPromise: Promise<void> | null = null;
+  private warmupAbort: AbortController | null = null;
   private previewAbort: AbortController | null = null;
   private finalInFlight = false;
   private runChain: Promise<unknown> = Promise.resolve();
@@ -139,17 +140,27 @@ export class SpeechEngine {
 
     const { TranscribeModel } = this.mod;
 
-    // Load ASR with auto backend (Vulkan on Windows, Metal on Apple Silicon, CPU fallback)
-    let asr: TranscribeCppModule.TranscribeModel;
-    try {
-      asr = await TranscribeModel.load(asrPath, { backend: 'auto' });
-    } catch (gpuErr) {
-      console.warn(
-        '[SpeechEngine] Auto backend failed, falling back to CPU:',
-        gpuErr,
-      );
-      asr = await TranscribeModel.load(asrPath, { backend: 'cpu' });
-    }
+    // Load ASR (Vulkan/Metal with CPU fallback) and Silero VAD (CPU) concurrently
+    const loadAsrPromise = (async () => {
+      try {
+        return await TranscribeModel.load(asrPath, { backend: 'auto' });
+      } catch (gpuErr) {
+        console.warn(
+          '[SpeechEngine] Auto backend failed, falling back to CPU:',
+          gpuErr,
+        );
+        return await TranscribeModel.load(asrPath, { backend: 'cpu' });
+      }
+    })();
+
+    const loadVadPromise = vadPath
+      ? TranscribeModel.load(vadPath, { backend: 'cpu' }).catch((vadErr) => {
+          console.warn('[SpeechEngine] Silero VAD failed to load:', vadErr);
+          return null;
+        })
+      : Promise.resolve(null);
+
+    const [asr, vad] = await Promise.all([loadAsrPromise, loadVadPromise]);
 
     const asrSession = asr.createSession();
     const device = asr.device;
@@ -161,21 +172,68 @@ export class SpeechEngine {
       ? `${device.description} (${asr.backend})`
       : asr.backend;
 
-    // Load Silero VAD on CPU (tiny 1.18 MB model, ultra fast, avoids GPU contention)
-    if (vadPath) {
-      try {
-        const vad = await TranscribeModel.load(vadPath, { backend: 'cpu' });
-        const vadSession = vad.createVadSession();
-        this.vadModel = vad;
-        this.vadSession = vadSession;
-        this.loadedVadPath = vadPath;
-      } catch (vadErr) {
-        console.warn('[SpeechEngine] Silero VAD failed to load:', vadErr);
-        this.vadModel = null;
-        this.vadSession = null;
-        this.loadedVadPath = null;
+    if (vad) {
+      this.vadModel = vad;
+      this.vadSession = vad.createVadSession();
+      this.loadedVadPath = vadPath;
+    } else {
+      this.vadModel = null;
+      this.vadSession = null;
+      this.loadedVadPath = null;
+    }
+  }
+
+  /**
+   * Warms up the Vulkan/Metal compute graph and Silero VAD with a tiny 0.25s clip
+   * in the background while the user is still speaking, eliminating the ~1s cold
+   * first-inference penalty. Cooperatively cancelled immediately if final
+   * transcription starts early.
+   */
+  async warmup(): Promise<void> {
+    if (!this.asrSession || this.finalInFlight) return;
+    this.cancelWarmup();
+    const controller = new AbortController();
+    this.warmupAbort = controller;
+
+    const dummy = new Float32Array(Math.floor(SAMPLE_RATE * 0.25));
+    for (let i = 0; i < dummy.length; i++) {
+      dummy[i] = Math.sin(i * 0.05) * 0.005;
+    }
+
+    try {
+      await this.enqueue(async () => {
+        if (controller.signal.aborted || this.finalInFlight || !this.asrSession) {
+          return;
+        }
+        if (this.vadSession) {
+          try {
+            await this.vadSession.run(dummy, { signal: controller.signal });
+          } catch {
+            // ignore cancelled/failed warmup VAD
+          }
+        }
+        if (controller.signal.aborted || this.finalInFlight || !this.asrSession) {
+          return;
+        }
+        try {
+          await this.asrSession.run(dummy, {
+            timestamps: 'none',
+            signal: controller.signal,
+          });
+        } catch {
+          // ignore cancelled warmup ASR
+        }
+      });
+    } finally {
+      if (this.warmupAbort === controller) {
+        this.warmupAbort = null;
       }
     }
+  }
+
+  cancelWarmup(): void {
+    this.warmupAbort?.abort();
+    this.warmupAbort = null;
   }
 
   async transcribeFinal(
@@ -186,7 +244,8 @@ export class SpeechEngine {
       throw new Error('El modelo de voz aún no está cargado.');
     }
 
-    // Cancel any running live preview so the final pass runs immediately
+    // Cancel any running warmup or live preview so the final pass runs immediately
+    this.cancelWarmup();
     this.cancelPreview();
     this.finalInFlight = true;
 
@@ -245,6 +304,7 @@ export class SpeechEngine {
   }
 
   dispose(): void {
+    this.cancelWarmup();
     this.cancelPreview();
     this.disposeModels();
   }

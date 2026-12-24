@@ -90,6 +90,12 @@ export class SpeechWorkerClient {
     this.loadedAsrPath = asrPath;
     this.loadedVadPath = vadPath;
     this.backendDescription = res.backend || 'Parakeet Ultra';
+
+    // Warm up Vulkan/Metal compute graphs asynchronously right away while the user
+    // is still speaking (cancellable immediately if final transcription starts early).
+    if (this.loaded && this.worker) {
+      void this.call({ type: 'warmup' }).catch(() => undefined);
+    }
   }
 
   async transcribeFinal(

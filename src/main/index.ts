@@ -251,6 +251,15 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
       engineLoading = false;
       engineError = null;
       broadcastModelStatus();
+      // If user is currently recording, switch pill label cleanly to "Escuchando…"
+      // so they see in real time that the model finished loading in the background.
+      if (currentPhase === 'recording') {
+        safeSend(pillWindow, IPC_CHANNELS.STATUS_CHANGED, {
+          phase: 'recording',
+          message: 'Escuchando…',
+          shortcutLabel: formatShortcutLabel(store.getSettings().shortcut),
+        } satisfies DictationStatusPayload);
+      }
       return true;
     } catch (err) {
       engineLoading = false;
@@ -426,15 +435,20 @@ async function startDictation(): Promise<void> {
     return;
   }
 
-  // Launch speech worker + load Parakeet Ultra IN PARALLEL while opening the pill
-  // and capturing audio so the user can start speaking right away with minimal delay.
-  if (!engine.isLoaded()) {
+  // Launch speech worker + load Parakeet Ultra + Silero VAD IN PARALLEL right away
+  // before even waiting for the pill window so loading overlaps with speaking.
+  const warmingInBackground = !engine.isLoaded();
+  if (warmingInBackground) {
     void ensureEngineReady(false);
   }
 
   await ensurePillWindowReady();
   showPill();
-  broadcastStatus('recording', 'Escuchando…', { partialText: '' });
+  broadcastStatus(
+    'recording',
+    engine.isLoaded() ? 'Escuchando…' : 'Escuchando (cargando…)',
+    { partialText: '' },
+  );
   shortcuts.setCancelActive(true, () => {
     void cancelDictation();
   });
@@ -469,6 +483,8 @@ function stopDictation(): void {
   if (currentPhase !== 'recording') return;
   stopHoldPoller();
   shortcuts.setCancelActive(false);
+  // Immediately abort any in-flight warmup/preview so GPU is free before SUBMIT_AUDIO arrives
+  engine.cancelPreview();
   broadcastStatus(
     engine.isLoaded() ? 'transcribing' : 'loading-model',
     engine.isLoaded() ? 'Transcribiendo…' : 'Cargando Parakeet Ultra…',

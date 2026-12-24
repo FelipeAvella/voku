@@ -361,7 +361,9 @@
 
     if (currentPhase === 'recording') {
       sidebarDot.dataset.state = 'recording';
-      sidebarStatusText.textContent = 'Escuchando…';
+      sidebarStatusText.textContent = modelStatus.loading
+        ? 'Escuchando (cargando…)'
+        : 'Escuchando…';
     } else if (modelStatus.downloadProgress.active) {
       sidebarDot.dataset.state = 'loading';
       sidebarStatusText.textContent = `Descargando ${modelStatus.downloadProgress.percent}%`;

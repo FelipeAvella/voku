@@ -5,7 +5,13 @@ import {
 
 interface WorkerRequest {
   id: number;
-  type: 'load' | 'transcribeFinal' | 'transcribePreview' | 'cancelPreview' | 'shutdown';
+  type:
+    | 'load'
+    | 'warmup'
+    | 'transcribeFinal'
+    | 'transcribePreview'
+    | 'cancelPreview'
+    | 'shutdown';
   asrPath?: string;
   vadPath?: string | null;
   pcm?: Uint8Array;
@@ -40,6 +46,12 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
       return;
     }
 
+    if (msg.type === 'warmup') {
+      await engine.warmup();
+      parentPort.postMessage({ id: msg.id, ok: true, result: null });
+      return;
+    }
+
     if (msg.type === 'transcribeFinal') {
       const f32 = toFloat32Array(msg.pcm);
       const result = await engine.transcribeFinal(
@@ -61,6 +73,7 @@ async function handleMessage(msg: WorkerRequest): Promise<void> {
     }
 
     if (msg.type === 'cancelPreview') {
+      engine.cancelWarmup();
       engine.cancelPreview();
       parentPort.postMessage({ id: msg.id, ok: true, result: null });
       return;
