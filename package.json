@@ -20,8 +20,8 @@
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
     "test": "npm run build && node --test tests/*.test.js",
     "pack:win": "npm run icons && npm run build && electron-builder --win --dir",
-    "dist:win": "npm run icons && npm run build && electron-builder --win",
-    "dist:mac": "npm run icons && npm run build && electron-builder --mac",
+    "dist:win": "npm run icons && npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run icons && npm run build && electron-builder --mac --publish never",
     "publish:github": "node scripts/publish-github-release.mjs"
   },
   "dependencies": {
