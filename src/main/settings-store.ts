@@ -17,6 +17,7 @@ export class SettingsStore {
   private readonly historyPath: string;
   private settings: AppSettings;
   private history: HistoryItem[];
+  private migratedFromLegacy = false;
 
   constructor(userDataDir: string) {
     this.dir = userDataDir;
@@ -30,6 +31,10 @@ export class SettingsStore {
 
   getSettings(): AppSettings {
     return structuredClone(this.settings);
+  }
+
+  wasMigratedFromLegacy(): boolean {
+    return this.migratedFromLegacy;
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
@@ -126,6 +131,7 @@ export class SettingsStore {
           : structuredClone(DEFAULT_SETTINGS.customWords),
       };
       this.saveJson(this.settingsPath, migrated);
+      this.migratedFromLegacy = true;
 
       const legacyHistory = path.join(legacyDir, 'history.json');
       if (fs.existsSync(legacyHistory) && !fs.existsSync(this.historyPath)) {

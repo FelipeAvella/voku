@@ -10,7 +10,10 @@ import {
   systemPreferences,
   Tray,
 } from 'electron';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   AppSettings,
@@ -1005,7 +1008,86 @@ app.on('before-quit', () => {
   engine?.dispose();
 });
 
+/**
+ * If macOS auto-updated in place from legacy "Dictado Local.app", cleanly rename
+ * the bundle to "Voku.app" and relaunch once so /Applications stays tidy.
+ */
+function maybeRenameLegacyMacAppBundle(): boolean {
+  if (process.platform !== 'darwin' || !app.isPackaged) return false;
+
+  let current = process.execPath;
+  let bundlePath: string | null = null;
+  for (let i = 0; i < 8; i++) {
+    if (current.endsWith('.app')) {
+      bundlePath = current;
+      break;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+
+  if (!bundlePath || path.basename(bundlePath) !== 'Dictado Local.app') {
+    return false;
+  }
+  if (bundlePath.startsWith('/Volumes/')) {
+    return false;
+  }
+
+  const parentDir = path.dirname(bundlePath);
+  const targetBundle = path.join(parentDir, 'Voku.app');
+  if (fs.existsSync(targetBundle)) {
+    return false;
+  }
+
+  try {
+    fs.accessSync(parentDir, fs.constants.W_OK);
+  } catch {
+    return false;
+  }
+
+  const scriptPath = path.join(os.tmpdir(), `voku-rename-${Date.now()}.sh`);
+  const script = `#!/bin/sh
+OLD_PID="$1"
+OLD_APP="$2"
+NEW_APP="$3"
+i=0
+while kill -0 "$OLD_PID" 2>/dev/null && [ $i -lt 100 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+if [ -d "$OLD_APP" ] && [ ! -e "$NEW_APP" ]; then
+  mv "$OLD_APP" "$NEW_APP" 2>/dev/null || true
+  xattr -dr com.apple.quarantine "$NEW_APP" 2>/dev/null || true
+fi
+if [ -d "$NEW_APP" ]; then
+  open -n "$NEW_APP"
+else
+  open -n "$OLD_APP"
+fi
+rm -f "$0"
+`;
+
+  try {
+    fs.writeFileSync(scriptPath, script, { mode: 0o755 });
+    const child = spawn('/bin/sh', [scriptPath, String(process.pid), bundlePath, targetBundle], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    isQuitting = true;
+    app.quit();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 void app.whenReady().then(async () => {
+  if (maybeRenameLegacyMacAppBundle()) {
+    return;
+  }
+
   session.defaultSession.setPermissionRequestHandler(
     (_webContents, permission, callback) => {
       if (permission === 'media' || permission === ('audioCapture' as string)) {
@@ -1035,9 +1117,13 @@ void app.whenReady().then(async () => {
   }
 
   if (app.isPackaged) {
-    const osOpenAtLogin = getEffectiveLaunchAtLogin();
-    if (osOpenAtLogin !== store.getSettings().launchAtLogin) {
-      store.updateSettings({ launchAtLogin: osOpenAtLogin });
+    if (store.wasMigratedFromLegacy() && store.getSettings().launchAtLogin) {
+      applyLaunchAtLogin(true);
+    } else {
+      const osOpenAtLogin = getEffectiveLaunchAtLogin();
+      if (osOpenAtLogin !== store.getSettings().launchAtLogin) {
+        store.updateSettings({ launchAtLogin: osOpenAtLogin });
+      }
     }
   }
 
