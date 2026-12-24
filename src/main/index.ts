@@ -35,11 +35,18 @@ import { SettingsStore } from './settings-store';
 import { formatShortcutLabel, ShortcutManager } from './shortcut-manager';
 import { SpeechWorkerClient } from './speech-worker-client';
 import { createTrayIcon, TrayVisualState } from './tray-icon';
-import { AppUpdater } from './updater';
+import {
+  AppUpdater,
+  cleanupStaleUpdateFiles,
+  maybeHandlePortableUpdateSwap,
+} from './updater';
+
+// Handle Windows portable self-update swap before acquiring single-instance lock
+const isPortableSwapHelper = maybeHandlePortableUpdateSwap();
 
 // Enforce single instance so global shortcuts never fight across duplicates
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
+const gotLock = isPortableSwapHelper ? false : app.requestSingleInstanceLock();
+if (!gotLock && !isPortableSwapHelper) {
   app.quit();
 }
 
@@ -1119,6 +1126,9 @@ rm -f "$0"
 }
 
 void app.whenReady().then(async () => {
+  if (isPortableSwapHelper) {
+    return;
+  }
   if (maybeRenameLegacyMacAppBundle()) {
     return;
   }
@@ -1187,6 +1197,13 @@ void app.whenReady().then(async () => {
   } else if (process.platform === 'darwin') {
     app.dock?.hide();
   }
+
+  // Clean up any leftover installer files in %TEMP%/voku-updates after launch
+  setTimeout(() => {
+    if (!isQuitting) {
+      cleanupStaleUpdateFiles();
+    }
+  }, 5000);
 
   // Lightweight one-shot update check 15s after launch (no ongoing polling)
   if (store.getSettings().autoCheckUpdates) {

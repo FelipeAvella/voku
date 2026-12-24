@@ -329,7 +329,7 @@ export class AppUpdater {
       this.setState({ phase: 'installing' });
 
       if (process.platform === 'win32') {
-        await launchWindowsUpdater(destPath, updateDir);
+        await launchWindowsUpdater(destPath);
       } else if (process.platform === 'darwin') {
         await launchMacUpdater(destPath, updateDir);
       } else {
@@ -339,7 +339,7 @@ export class AppUpdater {
       onBeforeQuit();
       setTimeout(() => {
         app.quit();
-      }, 200);
+      }, 120);
 
       return this.getState();
     } catch (err) {
@@ -361,110 +361,165 @@ export class AppUpdater {
   }
 }
 
-async function launchWindowsUpdater(
-  downloadedFile: string,
-  workDir: string,
-): Promise<void> {
-  const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
-  const scriptPath = path.join(workDir, `apply-update-${Date.now()}.ps1`);
-  const logPath = path.join(workDir, 'last-update.log');
+const PORTABLE_SWAP_PID_ENV = 'VOKU_PORTABLE_SWAP_PID';
+const PORTABLE_SWAP_SRC_ENV = 'VOKU_PORTABLE_SWAP_SRC';
+const PORTABLE_SWAP_TARGET_ENV = 'VOKU_PORTABLE_SWAP_TARGET';
 
-  if (portableTarget) {
-    const psScript = `
-param([int]$OldPid, [string]$NewExe, [string]$TargetExe, [string]$LogFile)
-"[$(Get-Date -Format o)] Waiting for PID $OldPid" | Set-Content -LiteralPath $LogFile -Encoding utf8
-try { Wait-Process -Id $OldPid -Timeout 25 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 500
-$backup = "$TargetExe.old"
-try {
-  if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
-  Move-Item -LiteralPath $TargetExe -Destination $backup -Force
-  Move-Item -LiteralPath $NewExe -Destination $TargetExe -Force
-  "[$(Get-Date -Format o)] Swapped portable exe, relaunching" | Add-Content -LiteralPath $LogFile -Encoding utf8
-  Start-Process -FilePath $TargetExe
-  Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-} catch {
-  "[$(Get-Date -Format o)] ERROR: $_" | Add-Content -LiteralPath $LogFile -Encoding utf8
-  if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $TargetExe)) {
-    Move-Item -LiteralPath $backup -Destination $TargetExe -Force -ErrorAction SilentlyContinue
+/**
+ * Cleanly removes leftover installers/scripts from previous updates in %TEMP%/voku-updates.
+ * Safe to call shortly after startup; skips any file still locked by the OS.
+ */
+export function cleanupStaleUpdateFiles(): void {
+  const updateDir = path.join(os.tmpdir(), 'voku-updates');
+  if (!fs.existsSync(updateDir)) return;
+  try {
+    const entries = fs.readdirSync(updateDir);
+    for (const name of entries) {
+      const fullPath = path.join(updateDir, name);
+      try {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+      } catch {
+        // Ignore if file is currently in use
+      }
+    }
+  } catch {
+    // Ignore cleanup errors
   }
 }
-Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
-`.trim();
 
-    fs.writeFileSync(scriptPath, psScript, 'utf8');
-    // Wrap via cmd.exe /d /c because spawning powershell.exe directly with detached:true
-    // fails silently under Windows PowerShell 5.1 ConsoleHost.
-    const child = spawn(
-      'cmd.exe',
-      [
-        '/d',
-        '/c',
-        'powershell.exe',
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        scriptPath,
-        '-OldPid',
-        String(process.pid),
-        '-NewExe',
-        downloadedFile,
-        '-TargetExe',
-        portableTarget,
-        '-LogFile',
-        logPath,
-      ],
-      { detached: true, stdio: 'ignore', windowsHide: true },
-    );
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+/**
+ * Handles Windows portable self-update handoff inside the newly downloaded GUI executable,
+ * eliminating any need for PowerShell, cmd.exe, or temporary script windows.
+ * Returns true if this process is performing a portable swap and should not boot normally.
+ */
+export function maybeHandlePortableUpdateSwap(): boolean {
+  if (process.platform !== 'win32') return false;
+  const oldPidStr = process.env[PORTABLE_SWAP_PID_ENV];
+  const srcExe = process.env[PORTABLE_SWAP_SRC_ENV];
+  const targetExe = process.env[PORTABLE_SWAP_TARGET_ENV];
+  if (!oldPidStr || !srcExe || !targetExe) return false;
+
+  const oldPid = Number(oldPidStr);
+  void (async () => {
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline && isPidAlive(oldPid)) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await new Promise((r) => setTimeout(r, 350));
+
+    const backupExe = `${targetExe}.old`;
+    try {
+      if (fs.existsSync(backupExe)) {
+        try {
+          fs.unlinkSync(backupExe);
+        } catch {
+          // ignore
+        }
+      }
+      if (fs.existsSync(targetExe)) {
+        let renamed = false;
+        for (let attempt = 0; attempt < 15; attempt++) {
+          try {
+            fs.renameSync(targetExe, backupExe);
+            renamed = true;
+            break;
+          } catch {
+            await new Promise((r) => setTimeout(r, 300));
+          }
+        }
+        if (!renamed) {
+          throw new Error('No se pudo reemplazar el ejecutable portable anterior.');
+        }
+      }
+
+      let copied = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          fs.copyFileSync(srcExe, targetExe);
+          copied = true;
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+      if (!copied) {
+        throw new Error('No se pudo copiar el ejecutable portable actualizado.');
+      }
+
+      const cleanEnv = { ...process.env };
+      delete cleanEnv[PORTABLE_SWAP_PID_ENV];
+      delete cleanEnv[PORTABLE_SWAP_SRC_ENV];
+      delete cleanEnv[PORTABLE_SWAP_TARGET_ENV];
+
+      const child = spawn(targetExe, [], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: cleanEnv,
+      });
+      child.unref();
+
+      try {
+        if (fs.existsSync(backupExe)) fs.unlinkSync(backupExe);
+      } catch {
+        // ignore
+      }
+    } catch {
+      try {
+        if (fs.existsSync(backupExe) && !fs.existsSync(targetExe)) {
+          fs.renameSync(backupExe, targetExe);
+        }
+      } catch {
+        // ignore
+      }
+    } finally {
+      app.exit(0);
+    }
+  })();
+
+  return true;
+}
+
+async function launchWindowsUpdater(downloadedFile: string): Promise<void> {
+  const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
+
+  if (portableTarget) {
+    // Launch the downloaded portable GUI binary directly to perform the swap
+    // once this process exits — zero PowerShell, zero cmd.exe, zero console flash.
+    const child = spawn(downloadedFile, [], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        [PORTABLE_SWAP_PID_ENV]: String(process.pid),
+        [PORTABLE_SWAP_SRC_ENV]: downloadedFile,
+        [PORTABLE_SWAP_TARGET_ENV]: portableTarget,
+      },
+    });
     child.unref();
     return;
   }
 
-  const psScript = `
-param([int]$OldPid, [string]$InstallerPath, [string]$AppExe, [string]$LogFile)
-"[$(Get-Date -Format o)] Waiting for PID $OldPid" | Set-Content -LiteralPath $LogFile -Encoding utf8
-try { Wait-Process -Id $OldPid -Timeout 25 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 500
-"[$(Get-Date -Format o)] Running silent installer $InstallerPath" | Add-Content -LiteralPath $LogFile -Encoding utf8
-$p = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru
-"[$(Get-Date -Format o)] Installer exit=$($p.ExitCode)" | Add-Content -LiteralPath $LogFile -Encoding utf8
-if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath $AppExe)) {
-  Start-Process -FilePath $AppExe
-}
-Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
-`.trim();
-
-  fs.writeFileSync(scriptPath, psScript, 'utf8');
-  const child = spawn(
-    'cmd.exe',
-    [
-      '/d',
-      '/c',
-      'powershell.exe',
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-WindowStyle',
-      'Hidden',
-      '-File',
-      scriptPath,
-      '-OldPid',
-      String(process.pid),
-      '-InstallerPath',
-      downloadedFile,
-      '-AppExe',
-      process.execPath,
-      '-LogFile',
-      logPath,
-    ],
-    { detached: true, stdio: 'ignore', windowsHide: true },
-  );
+  // Launch the NSIS GUI installer directly with electron-builder's native silent
+  // auto-update flags (--updated waits cleanly for Voku.exe to exit; /S runs silently;
+  // --force-run relaunches Voku.exe directly as the current user) — zero PowerShell or cmd window.
+  const child = spawn(downloadedFile, ['--updated', '--force-run', '/S'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   child.unref();
 }
 
