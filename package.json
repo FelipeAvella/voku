@@ -1,7 +1,7 @@
 {
   "name": "voku",
   "productName": "Voku",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Global, 100% local and private voice dictation for Windows and macOS powered by Parakeet Ultra and Silero VAD.",
   "author": "Synkru",
   "license": "MIT",

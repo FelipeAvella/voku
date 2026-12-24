@@ -367,10 +367,12 @@ async function launchWindowsUpdater(
 ): Promise<void> {
   const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
   const scriptPath = path.join(workDir, `apply-update-${Date.now()}.ps1`);
+  const logPath = path.join(workDir, 'last-update.log');
 
   if (portableTarget) {
     const psScript = `
-param([int]$OldPid, [string]$NewExe, [string]$TargetExe)
+param([int]$OldPid, [string]$NewExe, [string]$TargetExe, [string]$LogFile)
+"[$(Get-Date -Format o)] Waiting for PID $OldPid" | Set-Content -LiteralPath $LogFile -Encoding utf8
 try { Wait-Process -Id $OldPid -Timeout 25 -ErrorAction SilentlyContinue } catch {}
 Start-Sleep -Milliseconds 500
 $backup = "$TargetExe.old"
@@ -378,9 +380,11 @@ try {
   if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
   Move-Item -LiteralPath $TargetExe -Destination $backup -Force
   Move-Item -LiteralPath $NewExe -Destination $TargetExe -Force
+  "[$(Get-Date -Format o)] Swapped portable exe, relaunching" | Add-Content -LiteralPath $LogFile -Encoding utf8
   Start-Process -FilePath $TargetExe
   Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
 } catch {
+  "[$(Get-Date -Format o)] ERROR: $_" | Add-Content -LiteralPath $LogFile -Encoding utf8
   if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $TargetExe)) {
     Move-Item -LiteralPath $backup -Destination $TargetExe -Force -ErrorAction SilentlyContinue
   }
@@ -389,10 +393,16 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 `.trim();
 
     fs.writeFileSync(scriptPath, psScript, 'utf8');
+    // Wrap via cmd.exe /d /c because spawning powershell.exe directly with detached:true
+    // fails silently under Windows PowerShell 5.1 ConsoleHost.
     const child = spawn(
-      'powershell.exe',
+      'cmd.exe',
       [
+        '/d',
+        '/c',
+        'powershell.exe',
         '-NoProfile',
+        '-NonInteractive',
         '-ExecutionPolicy',
         'Bypass',
         '-WindowStyle',
@@ -405,6 +415,8 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
         downloadedFile,
         '-TargetExe',
         portableTarget,
+        '-LogFile',
+        logPath,
       ],
       { detached: true, stdio: 'ignore', windowsHide: true },
     );
@@ -413,10 +425,13 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
   }
 
   const psScript = `
-param([int]$OldPid, [string]$InstallerPath, [string]$AppExe)
+param([int]$OldPid, [string]$InstallerPath, [string]$AppExe, [string]$LogFile)
+"[$(Get-Date -Format o)] Waiting for PID $OldPid" | Set-Content -LiteralPath $LogFile -Encoding utf8
 try { Wait-Process -Id $OldPid -Timeout 25 -ErrorAction SilentlyContinue } catch {}
 Start-Sleep -Milliseconds 500
+"[$(Get-Date -Format o)] Running silent installer $InstallerPath" | Add-Content -LiteralPath $LogFile -Encoding utf8
 $p = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru
+"[$(Get-Date -Format o)] Installer exit=$($p.ExitCode)" | Add-Content -LiteralPath $LogFile -Encoding utf8
 if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath $AppExe)) {
   Start-Process -FilePath $AppExe
 }
@@ -426,9 +441,13 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 
   fs.writeFileSync(scriptPath, psScript, 'utf8');
   const child = spawn(
-    'powershell.exe',
+    'cmd.exe',
     [
+      '/d',
+      '/c',
+      'powershell.exe',
       '-NoProfile',
+      '-NonInteractive',
       '-ExecutionPolicy',
       'Bypass',
       '-WindowStyle',
@@ -441,6 +460,8 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
       downloadedFile,
       '-AppExe',
       process.execPath,
+      '-LogFile',
+      logPath,
     ],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );

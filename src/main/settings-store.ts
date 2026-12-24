@@ -113,9 +113,18 @@ export class SettingsStore {
    */
   private migrateLegacyIfNeeded(): void {
     if (fs.existsSync(this.settingsPath)) return;
-    const legacyDir = path.join(path.dirname(this.dir), 'dictado-local');
+    const appDataParent = path.dirname(this.dir);
+    const legacyCandidates = ['Dictado Local', 'dictado-local'];
+    let legacyDir: string | null = null;
+    for (const folder of legacyCandidates) {
+      const candidate = path.join(appDataParent, folder);
+      if (fs.existsSync(path.join(candidate, 'settings.json'))) {
+        legacyDir = candidate;
+        break;
+      }
+    }
+    if (!legacyDir) return;
     const legacySettings = path.join(legacyDir, 'settings.json');
-    if (!fs.existsSync(legacySettings)) return;
 
     try {
       const parsed = JSON.parse(

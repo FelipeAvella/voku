@@ -244,8 +244,39 @@ body.console-body {
   gap: 20px;
 }
 
+.mac-titlebar-drag {
+  display: none;
+}
+
+.console-body[data-platform="darwin"] .mac-titlebar-drag {
+  display: block;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 38px;
+  -webkit-app-region: drag;
+  z-index: 30;
+}
+
 .console-body[data-platform="darwin"] .rail {
-  padding-top: 40px;
+  padding-top: 42px;
+}
+
+.console-body[data-platform="darwin"] .brand {
+  -webkit-app-region: drag;
+}
+
+.console-body[data-platform="darwin"] .main-pane {
+  padding-top: 44px;
+}
+
+.console-body[data-platform="darwin"] button,
+.console-body[data-platform="darwin"] input,
+.console-body[data-platform="darwin"] select,
+.console-body[data-platform="darwin"] textarea,
+.console-body[data-platform="darwin"] label {
+  -webkit-app-region: no-drag;
 }
 
 .brand {
