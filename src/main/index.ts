@@ -193,8 +193,13 @@ function enterDeepIdle(): void {
   if (currentPhase === 'recording' || currentPhase === 'transcribing') {
     return;
   }
+  // Unload the heavy speech worker (100% of model RAM + GPU VRAM freed),
+  // while keeping the lightweight pill window hidden (0% CPU, no audio/RAF)
+  // so pressing the hotkey shows the waveform instantaneously with zero delay.
   engine.unload();
-  destroyPillWindow();
+  if (pillWindow && !pillWindow.isDestroyed()) {
+    pillWindow.hide();
+  }
   broadcastModelStatus();
 }
 
@@ -256,7 +261,7 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
       if (currentPhase === 'recording') {
         safeSend(pillWindow, IPC_CHANNELS.STATUS_CHANGED, {
           phase: 'recording',
-          message: 'Escuchando…',
+          message: 'Escuchando',
           shortcutLabel: formatShortcutLabel(store.getSettings().shortcut),
         } satisfies DictationStatusPayload);
       }
@@ -342,8 +347,8 @@ async function ensurePillWindowReady(): Promise<void> {
   }
 
   const win = new BrowserWindow({
-    width: 420,
-    height: 124,
+    width: 480,
+    height: 208,
     show: false,
     frame: false,
     transparent: true,
@@ -407,20 +412,6 @@ async function startDictation(): Promise<void> {
   if (currentPhase === 'recording' || currentPhase === 'transcribing') return;
   cancelIdleUnload();
 
-  const hasMic = await ensureMicPermissionOnMac();
-  if (!hasMic) {
-    await ensurePillWindowReady();
-    showPill();
-    broadcastStatus(
-      'error',
-      'Activa el permiso de micrófono en Ajustes del Sistema',
-      { error: 'Permiso de micrófono denegado.' },
-    );
-    scheduleHidePill(3200);
-    scheduleIdleUnload();
-    return;
-  }
-
   const settings = store.getSettings();
   const resolved = modelManager.resolveModels(settings.modelQuality);
   if (resolved.asr.source === 'missing') {
@@ -435,20 +426,48 @@ async function startDictation(): Promise<void> {
     return;
   }
 
-  // Launch speech worker + load Parakeet Ultra + Silero VAD IN PARALLEL right away
-  // before even waiting for the pill window so loading overlaps with speaking.
-  const warmingInBackground = !engine.isLoaded();
-  if (warmingInBackground) {
+  // 1. SHOW THE WAVEFORM PILL IMMEDIATELY (synchronously when pre-warmed)
+  // so pressing the hotkey has zero perceived visual delay even while the mic
+  // opens and Parakeet Ultra loads in the background.
+  const pillWasReady = Boolean(pillWindow && !pillWindow.isDestroyed());
+  if (pillWasReady) {
+    showPill();
+    broadcastStatus(
+      'recording',
+      engine.isLoaded() ? 'Escuchando' : 'Escuchando (cargando modelo…)',
+      { partialText: '' },
+    );
+  }
+
+  // 2. Start loading Parakeet Ultra + Silero VAD + GPU warmup IN PARALLEL right away
+  if (!engine.isLoaded()) {
     void ensureEngineReady(false);
   }
 
-  await ensurePillWindowReady();
-  showPill();
-  broadcastStatus(
-    'recording',
-    engine.isLoaded() ? 'Escuchando…' : 'Escuchando (cargando…)',
-    { partialText: '' },
-  );
+  const hasMic = await ensureMicPermissionOnMac();
+  if (!hasMic) {
+    await ensurePillWindowReady();
+    showPill();
+    broadcastStatus(
+      'error',
+      'Activa el permiso de micrófono en Ajustes del Sistema',
+      { error: 'Permiso de micrófono denegado.' },
+    );
+    scheduleHidePill(3200);
+    scheduleIdleUnload();
+    return;
+  }
+
+  if (!pillWasReady) {
+    await ensurePillWindowReady();
+    showPill();
+    broadcastStatus(
+      'recording',
+      engine.isLoaded() ? 'Escuchando' : 'Escuchando (cargando modelo…)',
+      { partialText: '' },
+    );
+  }
+
   shortcuts.setCancelActive(true, () => {
     void cancelDictation();
   });
@@ -633,7 +652,7 @@ async function handlePreviewAudio(pcmBuffer: ArrayBuffer): Promise<string> {
   if (processed && currentPhase === 'recording') {
     safeSend(pillWindow, IPC_CHANNELS.STATUS_CHANGED, {
       phase: 'recording',
-      message: 'Escuchando…',
+      message: 'Escuchando',
       partialText: processed,
       shortcutLabel: formatShortcutLabel(settings.shortcut),
     } satisfies DictationStatusPayload);
@@ -716,7 +735,7 @@ function showSettingsWindow(initialTab?: string): void {
     minHeight: 500,
     title: 'Voku',
     icon: iconPath,
-    backgroundColor: '#141619',
+    backgroundColor: '#0f1418',
     autoHideMenuBar: true,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
@@ -1126,6 +1145,8 @@ void app.whenReady().then(async () => {
 
   registerIpcHandlers();
   setupTray();
+  // Pre-warm hidden pill window (no mic, no RAF when hidden) so first hotkey shows instantaneously
+  void ensurePillWindowReady();
 
   const reg = registerConfiguredShortcut();
   if (!reg.ok) {

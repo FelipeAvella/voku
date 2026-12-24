@@ -14,7 +14,24 @@
     <div class="console-layout">
       <aside class="rail">
         <div class="brand">
-          <h1 class="brand-title">Voku</h1>
+          <div class="brand-header">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <defs>
+                <linearGradient id="vokuMarkGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#67e8f9" />
+                  <stop offset="52%" stop-color="#2dd4bf" />
+                  <stop offset="100%" stop-color="#14b8a6" />
+                </linearGradient>
+              </defs>
+              <rect x="0.75" y="0.75" width="30.5" height="30.5" rx="8" fill="#10181f" stroke="#22323d" stroke-width="1.2" />
+              <rect x="6" y="7" width="2.8" height="12" rx="1.4" fill="url(#vokuMarkGrad)" />
+              <rect x="10.3" y="9" width="2.8" height="14.5" rx="1.4" fill="url(#vokuMarkGrad)" />
+              <rect x="14.6" y="11.5" width="2.8" height="14" rx="1.4" fill="url(#vokuMarkGrad)" />
+              <rect x="18.9" y="9" width="2.8" height="14.5" rx="1.4" fill="url(#vokuMarkGrad)" />
+              <rect x="23.2" y="7" width="2.8" height="12" rx="1.4" fill="url(#vokuMarkGrad)" />
+            </svg>
+            <h1 class="brand-title">Voku</h1>
+          </div>
           <div class="brand-status">
             <span id="sidebarDot" class="status-dot" data-state="loading"></span>
             <span id="sidebarStatusText">Iniciando…</span>
@@ -65,7 +82,7 @@
             </button>
           </div>
 
-          <div id="macAccessBanner" class="banner is-hidden">
+          <div id="macAccessBanner" class="banner is-warn is-hidden">
             <span>
               Activa el permiso de Accesibilidad en macOS para pegar automáticamente en cualquier campo de texto.
             </span>

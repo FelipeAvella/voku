@@ -1,6 +1,6 @@
 (() => {
   const TARGET_SAMPLE_RATE = 16000;
-  const BAR_COUNT = 22;
+  const BAR_COUNT = 36;
 
   const pillEl = document.getElementById('pill') as HTMLDivElement;
   const statusLabelEl = document.getElementById('statusLabel') as HTMLSpanElement;
@@ -15,14 +15,18 @@
   let audioCtx: AudioContext | null = null;
   let mediaStream: MediaStream | null = null;
   let workletNode: AudioWorkletNode | null = null;
+  let analyserNode: AnalyserNode | null = null;
+  let freqData: Uint8Array<ArrayBuffer> | null = null;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
   let workletBlobUrl: string | null = null;
 
   let isCapturing = false;
+  let micReady = false;
   let captureStartMs = 0;
   let capturedChunks: Float32Array[] = [];
   let totalCapturedSamples = 0;
   let currentLevel = 0;
+  let rollingPeak = 0.04;
   let currentPhase: DictationPhase = 'idle';
 
   let timerInterval: number | null = null;
@@ -30,7 +34,7 @@
   let lastPreviewSampleCount = 0;
   let previewBusy = false;
 
-  // Waveform animation state
+  // Waveform animation state (36 bold symmetric voice spectrum bars)
   const bars = new Float32Array(BAR_COUNT);
   const targets = new Float32Array(BAR_COUNT);
   let rafId: number | null = null;
@@ -124,7 +128,22 @@
     lastPreviewSampleCount = 0;
     previewBusy = false;
     currentLevel = 0;
+    rollingPeak = 0.04;
+    micReady = false;
     previewTextEl.textContent = '';
+
+    // Show immediate active wave & timer right away even before getUserMedia resolves
+    captureStartMs = performance.now();
+    timerLabelEl.textContent = '0:00';
+    timerInterval = window.setInterval(() => {
+      timerLabelEl.textContent = formatElapsed(performance.now() - captureStartMs);
+    }, 250);
+
+    if (cmd.playSounds) {
+      playChime('start');
+    }
+
+    startAnimation();
 
     const constraints: MediaStreamConstraints = {
       audio: {
@@ -140,7 +159,6 @@
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
     } catch {
-      // Fallback to default device if selected mic is disconnected
       mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -152,6 +170,12 @@
       });
     }
 
+    // If user cancelled/stopped while getUserMedia was opening, clean up immediately
+    if (currentPhase !== 'recording') {
+      await teardownAudio();
+      return;
+    }
+
     audioCtx = new AudioContext();
     if (!workletBlobUrl) {
       const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
@@ -160,22 +184,32 @@
 
     await audioCtx.audioWorklet.addModule(workletBlobUrl);
     sourceNode = audioCtx.createMediaStreamSource(mediaStream);
-    workletNode = new AudioWorkletNode(audioCtx, 'dictado-capture-processor');
 
+    // Real-time FFT analyser for rich, expressive voice-band spectrum bars
+    analyserNode = audioCtx.createAnalyser();
+    analyserNode.fftSize = 256;
+    analyserNode.smoothingTimeConstant = 0.62;
+    analyserNode.minDecibels = -82;
+    analyserNode.maxDecibels = -18;
+    freqData = new Uint8Array(analyserNode.frequencyBinCount);
+    sourceNode.connect(analyserNode);
+
+    workletNode = new AudioWorkletNode(audioCtx, 'dictado-capture-processor');
     const nativeRate = audioCtx.sampleRate;
 
     workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
       if (!isCapturing) return;
       const raw = event.data;
 
-      // Compute RMS level for responsive VU waveform
+      // Adaptive normalized RMS so normal speaking volume fills the big waveform vividly
       let sumSq = 0;
       for (let i = 0; i < raw.length; i += 2) {
         sumSq += raw[i] * raw[i];
       }
       const rms = Math.sqrt(sumSq / Math.max(1, raw.length / 2));
-      const scaled = Math.min(1, rms * 6.5);
-      currentLevel = currentLevel * 0.55 + scaled * 0.45;
+      rollingPeak = Math.max(0.03, rollingPeak * 0.992, rms);
+      const normalized = Math.min(1, Math.pow(rms / rollingPeak, 0.72) * 1.05);
+      currentLevel = currentLevel * 0.42 + normalized * 0.58;
 
       const resampled = resampleLinear(raw, nativeRate, TARGET_SAMPLE_RATE);
       capturedChunks.push(resampled);
@@ -183,31 +217,19 @@
     };
 
     sourceNode.connect(workletNode);
-    // Keep audio graph alive without audible feedback loop
     const zeroGain = audioCtx.createGain();
     zeroGain.gain.value = 0;
     workletNode.connect(zeroGain);
     zeroGain.connect(audioCtx.destination);
 
     isCapturing = true;
-    captureStartMs = performance.now();
-
-    if (cmd.playSounds) {
-      playChime('start');
-    }
-
-    timerLabelEl.textContent = '0:00';
-    timerInterval = window.setInterval(() => {
-      timerLabelEl.textContent = formatElapsed(performance.now() - captureStartMs);
-    }, 250);
+    micReady = true;
 
     if (cmd.streamingPreview) {
       previewInterval = window.setInterval(() => {
         void maybeSendPreview();
       }, 1500);
     }
-
-    startAnimation();
   }
 
   async function maybeSendPreview(): Promise<void> {
@@ -229,8 +251,13 @@
   }
 
   async function stopCapture(playStopSound: boolean): Promise<void> {
-    if (!isCapturing) return;
+    if (!isCapturing) {
+      await teardownAudio();
+      await window.dictadoApi.submitAudio(new Float32Array(0).buffer, 0);
+      return;
+    }
     isCapturing = false;
+    micReady = false;
     const durationMs = performance.now() - captureStartMs;
 
     const merged = mergeChunks(capturedChunks, totalCapturedSamples);
@@ -248,6 +275,7 @@
 
   async function cancelCapture(): Promise<void> {
     isCapturing = false;
+    micReady = false;
     capturedChunks = [];
     totalCapturedSamples = 0;
     previewTextEl.textContent = '';
@@ -270,11 +298,18 @@
       // ignore
     }
     try {
+      analyserNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
       sourceNode?.disconnect();
     } catch {
       // ignore
     }
     workletNode = null;
+    analyserNode = null;
+    freqData = null;
     sourceNode = null;
 
     if (mediaStream) {
@@ -303,52 +338,93 @@
       ctx.clearRect(0, 0, w, h);
 
       wavePhase += 0.12;
-      const barWidth = 4;
+      const barWidth = 10;
       const gap = (w - BAR_COUNT * barWidth) / (BAR_COUNT - 1);
       const center = (BAR_COUNT - 1) / 2;
 
+      if (currentPhase === 'recording' && micReady && analyserNode && freqData) {
+        analyserNode.getByteFrequencyData(freqData);
+      }
+
+      // Vertical Voku brand gradient: Ice Cyan tips -> Acoustic Jade core -> Deep Jade base
+      const jadeGrad = ctx.createLinearGradient(0, 6, 0, h - 6);
+      jadeGrad.addColorStop(0, '#67e8f9');
+      jadeGrad.addColorStop(0.48, '#2dd4bf');
+      jadeGrad.addColorStop(1, '#14b8a6');
+
       for (let i = 0; i < BAR_COUNT; i++) {
-        const distFromCenter = Math.abs(i - center) / center;
-        const envelope = Math.cos(distFromCenter * Math.PI * 0.48);
+        const distNorm = Math.abs(i - center) / center; // 0 at center, 1 at edges
+        const envelope = 0.36 + 0.64 * Math.cos(distNorm * Math.PI * 0.46);
 
         if (currentPhase === 'recording') {
-          const organic =
-            0.55 +
-            0.45 *
-              Math.sin(wavePhase * 1.4 + i * 0.65) *
-              Math.cos(wavePhase * 0.7 - i * 0.35);
-          const energy = Math.max(0.08, currentLevel * 1.15);
-          targets[i] = Math.min(1, Math.max(0.08, energy * envelope * (0.65 + 0.55 * organic)));
+          if (micReady && freqData) {
+            // Map human voice bins (bins 2..36 ≈ 300Hz..6kHz) symmetrically from center outward
+            const binIdx = Math.min(
+              freqData.length - 1,
+              2 + Math.floor(distNorm * 30),
+            );
+            const spec = Math.pow(freqData[binIdx] / 255, 0.8);
+            const organic =
+              0.76 +
+              0.24 *
+                Math.sin(wavePhase * 1.45 + i * 0.52) *
+                Math.cos(wavePhase * 0.72 - i * 0.28);
+            const combined = Math.max(spec * 1.25, currentLevel * 0.98) * organic;
+            targets[i] = Math.min(1, Math.max(0.18, combined * envelope));
+          } else {
+            // Bold, unmistakable breathing wave from the very first frame on hotkey press
+            const waveA = 0.5 + 0.5 * Math.sin(wavePhase * 1.3 - distNorm * 4.0);
+            const waveB = 0.5 + 0.5 * Math.cos(wavePhase * 0.85 + i * 0.38);
+            const readyPulse = 0.26 + 0.44 * (0.65 * waveA + 0.35 * waveB);
+            targets[i] = Math.min(0.82, readyPulse * envelope);
+          }
         } else if (currentPhase === 'transcribing' || currentPhase === 'loading-model') {
-          const sweep = 0.2 + 0.45 * Math.pow(0.5 + 0.5 * Math.sin(wavePhase * 1.6 - i * 0.42), 2);
+          const sweep =
+            0.22 +
+            0.6 * Math.pow(0.5 + 0.5 * Math.sin(wavePhase * 1.75 - i * 0.32), 2);
           targets[i] = sweep * envelope;
         } else if (currentPhase === 'pasted') {
-          targets[i] = 0.16 * envelope + 0.08;
+          targets[i] = 0.18 + 0.24 * envelope;
         } else {
-          targets[i] = 0.08;
+          targets[i] = 0.14;
         }
 
-        bars[i] += (targets[i] - bars[i]) * 0.28;
-        const barH = Math.max(4, bars[i] * (h - 8));
+        bars[i] += (targets[i] - bars[i]) * 0.36;
+        const barH = Math.max(12, bars[i] * (h - 10));
         const x = i * (barWidth + gap);
         const y = (h - barH) / 2;
 
         if (currentPhase === 'recording') {
-          ctx.fillStyle = '#e5484d';
+          const intensity = bars[i];
+          ctx.globalAlpha = 0.58 + 0.42 * intensity;
+          ctx.fillStyle = jadeGrad;
+          ctx.shadowColor = 'rgba(45, 212, 191, 0.36)';
+          ctx.shadowBlur = intensity > 0.45 ? 10 : 0;
         } else if (currentPhase === 'transcribing') {
-          ctx.fillStyle = '#4c8bf5';
+          ctx.globalAlpha = 0.92;
+          ctx.fillStyle = '#67e8f9';
+          ctx.shadowColor = 'rgba(103, 232, 249, 0.35)';
+          ctx.shadowBlur = 8;
         } else if (currentPhase === 'loading-model') {
-          ctx.fillStyle = '#e5a93c';
+          ctx.globalAlpha = 0.9;
+          ctx.fillStyle = '#f0b44c';
+          ctx.shadowBlur = 0;
         } else if (currentPhase === 'pasted') {
-          ctx.fillStyle = '#2ec4a6';
+          ctx.globalAlpha = 0.95;
+          ctx.fillStyle = '#34d399';
+          ctx.shadowBlur = 0;
         } else {
-          ctx.fillStyle = '#606b7d';
+          ctx.globalAlpha = 0.65;
+          ctx.fillStyle = '#5a6b78';
+          ctx.shadowBlur = 0;
         }
 
         ctx.beginPath();
-        ctx.roundRect(x, y, barWidth, barH, 2);
+        ctx.roundRect(x, y, barWidth, barH, 5);
         ctx.fill();
       }
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
 
       if (
         currentPhase === 'recording' ||
@@ -375,6 +451,9 @@
 
     if (payload.phase === 'recording') {
       cancelBtn.style.display = 'inline-flex';
+      if (!timerLabelEl.textContent) {
+        timerLabelEl.textContent = '0:00';
+      }
       if (typeof payload.partialText === 'string') {
         previewTextEl.textContent = payload.partialText;
       }
@@ -415,6 +494,6 @@
     }
   });
 
-  // Render initial quiet baseline
+  // Expose a clean visual test hook ONLY if needed by headless UI checks
   startAnimation();
 })();

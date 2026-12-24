@@ -5,18 +5,20 @@ const zlib = require('node:zlib');
 const buildDir = path.resolve(__dirname, '..', 'build');
 fs.mkdirSync(buildDir, { recursive: true });
 
-function renderAppIconRgba(size) {
+/**
+ * Generates Voku's signature acoustic brand icon:
+ * Deep obsidian-slate squircle chassis with 5 luminous vertical soundwave bars
+ * arranged in a subtle geometric V-resonance silhouette in Acoustic Jade -> Ice Cyan.
+ */
+function renderVokuIconRgba(size) {
   const buf = Buffer.alloc(size * size * 4, 0);
-  const half = size / 2;
-  const cornerR = size * 0.22;
   const pad = size * 0.04;
-  const innerMin = pad;
-  const innerMax = size - pad;
+  const cornerR = size * 0.225;
 
-  function setPx(x, y, r, g, b, a) {
-    if (x < 0 || y < 0 || x >= size || y >= size) return;
+  function blendPx(x, y, r, g, b, a) {
+    if (x < 0 || y < 0 || x >= size || y >= size || a <= 0) return;
     const idx = (y * size + x) * 4;
-    const srcA = a / 255;
+    const srcA = Math.min(1, a / 255);
     const dstA = buf[idx + 3] / 255;
     const outA = srcA + dstA * (1 - srcA);
     if (outA <= 0) return;
@@ -26,128 +28,101 @@ function renderAppIconRgba(size) {
     buf[idx + 3] = Math.round(outA * 255);
   }
 
-  function roundedRectSignedDist(px, py, x0, y0, x1, y1, r) {
+  function roundedRectSd(px, py, x0, y0, x1, y1, r) {
     const cx = (x0 + x1) / 2;
     const cy = (y0 + y1) / 2;
     const hx = (x1 - x0) / 2 - r;
     const hy = (y1 - y0) / 2 - r;
     const dx = Math.abs(px - cx) - hx;
     const dy = Math.abs(py - cy) - hy;
-    const outDist = Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
-    const inDist = Math.min(Math.max(dx, dy), 0);
-    return outDist + inDist - r;
+    return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
   }
 
-  function capsuleSignedDist(px, py, cx, yTop, yBot, radius) {
+  function capsuleSd(px, py, cx, yTop, yBot, radius) {
     const clampedY = Math.max(yTop, Math.min(yBot, py));
     return Math.hypot(px - cx, py - clampedY) - radius;
   }
 
   function smoothAlpha(sd) {
-    // 1.2px anti-aliased edge
-    return Math.max(0, Math.min(1, 0.5 - sd / 1.4));
+    return Math.max(0, Math.min(1, 0.5 - sd / 1.35));
   }
 
-  const micCx = half;
-  const capRadius = size * 0.115;
-  const capTop = size * 0.30;
-  const capBot = size * 0.48;
+  // 5 resonant acoustic bars forming a crisp V-cadence emblem
+  // Outer bars tall & high, middle bars stepped inward, center bar anchored lower -> reads as a sleek "V" + live soundwave
+  const barSpecs = [
+    { xNorm: 0.24, topNorm: 0.27, botNorm: 0.57, rNorm: 0.044, tint: 0.15 },
+    { xNorm: 0.37, topNorm: 0.34, botNorm: 0.71, rNorm: 0.046, tint: 0.55 },
+    { xNorm: 0.50, topNorm: 0.44, botNorm: 0.77, rNorm: 0.048, tint: 1.00 },
+    { xNorm: 0.63, topNorm: 0.34, botNorm: 0.71, rNorm: 0.046, tint: 0.55 },
+    { xNorm: 0.76, topNorm: 0.27, botNorm: 0.57, rNorm: 0.044, tint: 0.15 },
+  ];
 
-  const arcCy = size * 0.47;
-  const arcRadius = size * 0.215;
-  const strokeW = size * 0.044;
-
-  const stemTop = arcCy + arcRadius;
-  const stemBot = size * 0.77;
-  const baseY = size * 0.785;
-  const baseHalfW = size * 0.135;
-
-  const ledCx = size * 0.745;
-  const ledCy = size * 0.255;
-  const ledR = size * 0.056;
+  const glowCx = size * 0.5;
+  const glowCy = size * 0.54;
+  const glowR = size * 0.42;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const px = x + 0.5;
       const py = y + 0.5;
 
-      // 1. Anodized graphite squircle chassis (#141619 -> #1D2128 subtle studio light)
-      const bgSd = roundedRectSignedDist(px, py, innerMin, innerMin, innerMax, innerMax, cornerR);
+      // 1. Deep nocturnal obsidian-slate chassis (#0B1014 -> #141E25)
+      const bgSd = roundedRectSd(px, py, pad, pad, size - pad, size - pad, cornerR);
       const bgAlpha = smoothAlpha(bgSd);
-      if (bgAlpha > 0) {
-        const grad = 1 - py / size;
-        const r = Math.round(20 + grad * 11);
-        const g = Math.round(22 + grad * 13);
-        const b = Math.round(25 + grad * 16);
-        setPx(x, y, r, g, b, Math.round(bgAlpha * 255));
+      if (bgAlpha <= 0) continue;
 
-        // Crisp subtle bezel highlight ring
-        const rimDist = Math.abs(bgSd + size * 0.012);
-        if (rimDist < size * 0.012) {
-          const rimA = (1 - rimDist / (size * 0.012)) * 0.18 * bgAlpha;
-          setPx(x, y, 225, 232, 242, Math.round(rimA * 255));
+      const vGrad = 1 - py / size;
+      const baseR = Math.round(11 + vGrad * 10);
+      const baseG = Math.round(16 + vGrad * 15);
+      const baseB = Math.round(20 + vGrad * 19);
+      blendPx(x, y, baseR, baseG, baseB, Math.round(bgAlpha * 255));
+
+      // Subtle central acoustic jade ambient bloom behind the bars
+      const gDist = Math.hypot(px - glowCx, py - glowCy);
+      if (gDist < glowR) {
+        const falloff = 1 - gDist / glowR;
+        const glowA = falloff * falloff * 44 * bgAlpha;
+        blendPx(x, y, 45, 212, 191, Math.round(glowA));
+      }
+
+      // Hairline metallic jade-tinted inner bezel
+      const rimDist = Math.abs(bgSd + size * 0.014);
+      if (rimDist < size * 0.014) {
+        const rimA = (1 - rimDist / (size * 0.014)) * 0.22 * bgAlpha;
+        blendPx(x, y, 165, 232, 224, Math.round(rimA * 255));
+      }
+
+      // 2. Render the 5 luminous V-wave bars
+      for (const bar of barSpecs) {
+        const bx = bar.xNorm * size;
+        const bTop = bar.topNorm * size;
+        const bBot = bar.botNorm * size;
+        const bRad = bar.rNorm * size;
+        const sd = capsuleSd(px, py, bx, bTop, bBot, bRad);
+
+        // Soft phosphor halo around each bar
+        if (sd > 0 && sd < size * 0.055) {
+          const halo = 1 - sd / (size * 0.055);
+          blendPx(x, y, 45, 212, 191, Math.round(halo * halo * 40 * bgAlpha));
         }
-      }
 
-      // 2. Condenser microphone capsule
-      const capSd = capsuleSignedDist(px, py, micCx, capTop, capBot, capRadius);
-      const capAlpha = smoothAlpha(capSd);
-      if (capAlpha > 0) {
-        // Subtle acoustic grille slits across upper capsule
-        const isGrille =
-          py > size * 0.26 &&
-          py < size * 0.46 &&
-          Math.abs(px - micCx) < capRadius * 0.62 &&
-          Math.sin((py / size) * 145) > 0.62;
-        if (isGrille) {
-          setPx(x, y, 165, 175, 190, Math.round(capAlpha * 255));
-        } else {
-          setPx(x, y, 238, 241, 245, Math.round(capAlpha * 255));
+        const alpha = smoothAlpha(sd);
+        if (alpha > 0) {
+          // Vertical luminous gradient from Ice Cyan (#67E8F9) top -> Acoustic Jade (#2DD4BF) -> Deep Teal (#0D9488) bottom
+          const t = Math.max(0, Math.min(1, (py - bTop) / Math.max(1, bBot - bTop)));
+          const topBoost = bar.tint * 0.35;
+          const r = Math.round(103 * (1 - t) + 20 * t + topBoost * 24);
+          const g = Math.round(232 * (1 - t) + 184 * t + topBoost * 12);
+          const b = Math.round(249 * (1 - t) + 166 * t + topBoost * 6);
+          blendPx(
+            x,
+            y,
+            Math.min(255, r),
+            Math.min(255, g),
+            Math.min(255, b),
+            Math.round(alpha * 255),
+          );
         }
-      }
-
-      // 3. U-shaped cradle arc
-      if (py >= arcCy - strokeW * 0.5) {
-        const distFromArcCenter = Math.hypot(px - micCx, py - arcCy);
-        let arcSd;
-        if (py >= arcCy) {
-          arcSd = Math.abs(distFromArcCenter - arcRadius) - strokeW / 2;
-        } else {
-          // Rounded end caps at the top of the U
-          const leftEnd = Math.hypot(px - (micCx - arcRadius), py - arcCy) - strokeW / 2;
-          const rightEnd = Math.hypot(px - (micCx + arcRadius), py - arcCy) - strokeW / 2;
-          arcSd = Math.min(leftEnd, rightEnd);
-        }
-        const arcAlpha = smoothAlpha(arcSd);
-        if (arcAlpha > 0) {
-          setPx(x, y, 226, 231, 238, Math.round(arcAlpha * 255));
-        }
-      }
-
-      // 4. Vertical stem
-      const stemSd = capsuleSignedDist(px, py, micCx, stemTop, stemBot, strokeW * 0.48);
-      const stemAlpha = smoothAlpha(stemSd);
-      if (stemAlpha > 0) {
-        setPx(x, y, 226, 231, 238, Math.round(stemAlpha * 255));
-      }
-
-      // 5. Horizontal stand base
-      const clampedBaseX = Math.max(micCx - baseHalfW, Math.min(micCx + baseHalfW, px));
-      const baseSd = Math.hypot(px - clampedBaseX, py - baseY) - strokeW * 0.48;
-      const baseAlpha = smoothAlpha(baseSd);
-      if (baseAlpha > 0) {
-        setPx(x, y, 226, 231, 238, Math.round(baseAlpha * 255));
-      }
-
-      // 6. Signature phosphor teal studio status LED (#2EC4A6) with subtle glow
-      const ledDist = Math.hypot(px - ledCx, py - ledCy);
-      if (ledDist < ledR * 2.4) {
-        const glow = Math.max(0, 1 - ledDist / (ledR * 2.4));
-        setPx(x, y, 46, 196, 166, Math.round(glow * glow * 85));
-      }
-      const ledAlpha = smoothAlpha(ledDist - ledR);
-      if (ledAlpha > 0) {
-        setPx(x, y, 46, 196, 166, Math.round(ledAlpha * 255));
       }
     }
   }
@@ -203,8 +178,8 @@ function encodePng(width, height, rgba) {
 
 function encodeIco(pngEntries) {
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // icon type
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(pngEntries.length, 4);
 
   const dirEntries = [];
@@ -216,8 +191,8 @@ function encodeIco(pngEntries) {
     entry[1] = size >= 256 ? 0 : size;
     entry[2] = 0;
     entry[3] = 0;
-    entry.writeUInt16LE(1, 4); // color planes
-    entry.writeUInt16LE(32, 6); // bits per pixel
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
     entry.writeUInt32LE(png.length, 8);
     entry.writeUInt32LE(offset, 12);
     dirEntries.push(entry);
@@ -227,16 +202,14 @@ function encodeIco(pngEntries) {
   return Buffer.concat([header, ...dirEntries, ...pngEntries.map((e) => e.png)]);
 }
 
-// Generate 512x512 master PNG (used by macOS electron-builder & BrowserWindow icon)
-const png512 = encodePng(512, 512, renderAppIconRgba(512));
+const png512 = encodePng(512, 512, renderVokuIconRgba(512));
 fs.writeFileSync(path.join(buildDir, 'icon.png'), png512);
 
-// Generate multi-resolution Windows ICO (16, 32, 48, 64, 128, 256)
 const icoSizes = [16, 32, 48, 64, 128, 256];
 const icoEntries = icoSizes.map((s) => ({
   size: s,
-  png: encodePng(s, s, renderAppIconRgba(s)),
+  png: encodePng(s, s, renderVokuIconRgba(s)),
 }));
 fs.writeFileSync(path.join(buildDir, 'icon.ico'), encodeIco(icoEntries));
 
-console.log('Generated build/icon.png (512x512) and build/icon.ico (multi-res)');
+console.log('Generated Voku brand icons: build/icon.png (512x512) and build/icon.ico');

@@ -4,90 +4,63 @@ import zlib from 'node:zlib';
 export type TrayVisualState = 'idle' | 'recording' | 'transcribing' | 'loading' | 'error';
 
 /**
- * Generates crisp 32x32 RGBA PNG tray icons in memory without external binary assets.
- * On macOS, idle icons can use template mode so the menu bar adapts to light/dark themes.
+ * Generates crisp 32x32 RGBA PNG tray icons matching Voku's 5-bar V-wave brand mark.
+ * Uses macOS template mode when idle so the menu bar adapts cleanly to light/dark themes.
  */
 export function createTrayIcon(state: TrayVisualState): NativeImage {
   const size = 32;
   const pixels = Buffer.alloc(size * size * 4, 0);
-
   const isMac = process.platform === 'darwin';
 
-  // Color palette matching studio hardware UI
   let fg: [number, number, number, number];
   let badge: [number, number, number, number] | null = null;
 
   switch (state) {
     case 'recording':
-      fg = [238, 241, 245, 255];
-      badge = [229, 72, 77, 255]; // #E5484D studio REC red
+      fg = [45, 212, 191, 255]; // Voku Acoustic Jade #2DD4BF
+      badge = [103, 232, 249, 255]; // Ice Cyan live pulse
       break;
     case 'transcribing':
-      fg = [238, 241, 245, 255];
-      badge = [76, 139, 245, 255]; // #4C8BF5 processing cobalt
+      fg = [103, 232, 249, 255]; // #67E8F9 transcribing cyan
       break;
     case 'loading':
-      fg = [180, 190, 204, 255];
-      badge = [240, 179, 66, 255]; // amber loading
+      fg = [240, 180, 76, 255]; // warm amber loading
       break;
     case 'error':
-      fg = [238, 241, 245, 255];
-      badge = [229, 72, 77, 255];
+      fg = [248, 113, 113, 255]; // soft coral error
       break;
     case 'idle':
     default:
-      fg = isMac ? [0, 0, 0, 255] : [238, 241, 245, 255];
-      badge = isMac ? null : [46, 196, 166, 255]; // subtle ready teal dot on Windows
+      fg = isMac ? [0, 0, 0, 255] : [232, 242, 245, 255];
+      badge = isMac ? null : [45, 212, 191, 255];
       break;
   }
 
-  // Draw a clean studio condenser microphone glyph centered in 32x32
-  // Capsule: x in [12..19], y in [5..17] with rounded top/bottom
-  for (let y = 5; y <= 17; y++) {
-    for (let x = 12; x <= 19; x++) {
-      const dx = x - 15.5;
-      if (y < 9) {
-        const dy = y - 8.5;
-        if (dx * dx + dy * dy <= 14.5) setPixel(pixels, size, x, y, fg);
-      } else if (y > 13) {
-        const dy = y - 13.5;
-        if (dx * dx + dy * dy <= 14.5) setPixel(pixels, size, x, y, fg);
-      } else {
-        setPixel(pixels, size, x, y, fg);
+  // 5 crisp vertical rounded bars echoing Voku's signature V-wave mark
+  const bars: Array<[number, number, number]> = [
+    [5, 7, 19],
+    [10, 9, 23],
+    [15, 13, 26],
+    [20, 9, 23],
+    [25, 7, 19],
+  ];
+
+  for (const [bx, y0, y1] of bars) {
+    for (let y = y0; y <= y1; y++) {
+      for (let dx = 0; dx < 3; dx++) {
+        // Round top and bottom corners slightly
+        if ((y === y0 || y === y1) && (dx === 0 || dx === 2)) continue;
+        setPixel(pixels, size, bx + dx, y, fg);
       }
     }
   }
 
-  // U-shaped cradle arc around capsule
-  for (let y = 13; y <= 23; y++) {
-    for (let x = 8; x <= 23; x++) {
-      const dx = x - 15.5;
-      const dy = y - 14.5;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      if (y >= 14 && dist >= 6.1 && dist <= 7.8) {
-        setPixel(pixels, size, x, y, fg);
-      }
-    }
-  }
-
-  // Stem & base
-  for (let y = 22; y <= 26; y++) {
-    setPixel(pixels, size, 15, y, fg);
-    setPixel(pixels, size, 16, y, fg);
-  }
-  for (let x = 11; x <= 20; x++) {
-    setPixel(pixels, size, x, 26, fg);
-    setPixel(pixels, size, x, 27, fg);
-  }
-
-  // Status LED dot in bottom-right corner
   if (badge) {
-    const cx = 25;
-    const cy = 25;
-    for (let y = 20; y <= 30; y++) {
-      for (let x = 20; x <= 30; x++) {
-        const d = Math.hypot(x - cx, y - cy);
-        if (d <= 4.6) {
+    const cx = 26;
+    const cy = 26;
+    for (let y = 22; y <= 30; y++) {
+      for (let x = 22; x <= 30; x++) {
+        if (Math.hypot(x - cx, y - cy) <= 3.6) {
           setPixel(pixels, size, x, y, badge);
         }
       }
@@ -125,28 +98,21 @@ function setPixel(
 
 function encodeRgbaPng(width: number, height: number, rgba: Buffer): Buffer {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0; // filter: None
+    raw[y * (stride + 1)] = 0;
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
-  const compressed = zlib.deflateSync(raw);
-
   return Buffer.concat([
     signature,
     makeChunk('IHDR', ihdr),
-    makeChunk('IDAT', compressed),
+    makeChunk('IDAT', zlib.deflateSync(raw)),
     makeChunk('IEND', Buffer.alloc(0)),
   ]);
 }
@@ -164,9 +130,7 @@ const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
     let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
     table[n] = c >>> 0;
   }
   return table;
@@ -174,8 +138,6 @@ const CRC_TABLE = (() => {
 
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  }
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }

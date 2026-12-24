@@ -135,6 +135,14 @@ export const DEFAULT_UPDATE_FEED_URL =
 
 export const DEFAULT_CUSTOM_WORDS: CustomWordEntry[] = [
   {
+    term: 'Voku',
+    aliases: ['Goku', 'Boku', 'Boko', 'Voco', 'Foku'],
+  },
+  {
+    term: 'Synkru',
+    aliases: ['Syncru', 'Sincru'],
+  },
+  {
     term: 'T3 Code',
     aliases: ['Cheft Recode', 'Chief Recode', 'T 3 Code', 'Te tres code', 'T tres code'],
   },

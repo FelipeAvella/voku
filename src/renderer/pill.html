@@ -11,15 +11,17 @@
   </head>
   <body class="pill-body">
     <div id="pill" class="pill-shell" data-phase="idle">
-      <div class="pill-row">
-        <span class="pill-led" aria-hidden="true"></span>
+      <div class="pill-wave-stage">
         <canvas
           id="waveCanvas"
           class="pill-wave"
-          width="192"
-          height="52"
+          width="856"
+          height="112"
           aria-hidden="true"
         ></canvas>
+      </div>
+      <div class="pill-row">
+        <span class="pill-led" aria-hidden="true"></span>
         <span id="statusLabel" class="pill-label">Listo</span>
         <span id="timerLabel" class="pill-timer"></span>
         <span id="shortcutLabel" class="pill-shortcut">Alt + H</span>
