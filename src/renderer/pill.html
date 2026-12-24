@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; worker-src blob:;"
+    />
+    <title>Voku</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="pill-body">
+    <div id="pill" class="pill-shell" data-phase="idle">
+      <div class="pill-row">
+        <span class="pill-led" aria-hidden="true"></span>
+        <canvas
+          id="waveCanvas"
+          class="pill-wave"
+          width="192"
+          height="52"
+          aria-hidden="true"
+        ></canvas>
+        <span id="statusLabel" class="pill-label">Listo</span>
+        <span id="timerLabel" class="pill-timer"></span>
+        <span id="shortcutLabel" class="pill-shortcut">Alt + H</span>
+        <button
+          id="cancelBtn"
+          class="pill-cancel"
+          type="button"
+          title="Cancelar dictado (Esc)"
+          aria-label="Cancelar dictado"
+        >
+          ×
+        </button>
+      </div>
+      <div id="previewText" class="pill-preview"></div>
+    </div>
+    <script src="./pill.js"></script>
+  </body>
+</html>

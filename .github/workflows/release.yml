@@ -1,0 +1,87 @@
+name: Release Voku
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Release notes (optional)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dist:win
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-artifacts
+          path: |
+            release/Voku Setup *.exe
+            release/Voku Portable *.exe
+          if-no-files-found: error
+
+  build-mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-artifacts
+          path: |
+            release/Voku-*-arm64.dmg
+            release/Voku-*-arm64-mac.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [build-win, build-mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-artifacts
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-artifacts
+          path: release
+      - name: Publish GitHub Release with latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          if [ -n "$INPUT_NOTES" ]; then
+            node scripts/publish-github-release.mjs --repo "${{ github.repository }}" --notes "$INPUT_NOTES"
+          else
+            node scripts/publish-github-release.mjs --repo "${{ github.repository }}"
+          fi

@@ -1,0 +1,431 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type * as TranscribeCppModule from 'transcribe-cpp';
+
+type TranscribeCpp = typeof TranscribeCppModule;
+
+// Avoid TypeScript CommonJS transpiler turning dynamic import() into require()
+const importEsm = new Function(
+  'specifier',
+  'return import(specifier);',
+) as <T>(specifier: string) => Promise<T>;
+
+/**
+ * Inside packaged Electron apps (app.asar), native DLLs/dylibs cannot be loaded
+ * from virtual asar paths. Point TRANSCRIBE_LIBRARY to the unpacked location
+ * inside app.asar.unpacked before transcribe-cpp loads its native library.
+ */
+function ensureUnpackedTranscribeLibraryEnv(): void {
+  if (process.env.TRANSCRIBE_LIBRARY) return;
+
+  const libName =
+    process.platform === 'darwin'
+      ? 'libtranscribe.dylib'
+      : process.platform === 'win32'
+        ? 'transcribe.dll'
+        : 'libtranscribe.so';
+
+  const tuples: string[] = [];
+  if (process.platform === 'darwin') {
+    tuples.push(process.arch === 'arm64' ? 'darwin-arm64-metal' : 'darwin-x64-cpu');
+  } else if (process.platform === 'win32' && process.arch === 'x64') {
+    tuples.push('win32-x64-cuda', 'win32-x64-cpu-vulkan');
+  } else if (process.platform === 'linux') {
+    tuples.push(`linux-${process.arch}-cpu-vulkan`);
+  }
+
+  const resourcesPath =
+    process.env.DICTADO_RESOURCES_PATH ||
+    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const candidateRoots: string[] = [];
+  if (resourcesPath) {
+    candidateRoots.push(
+      path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', '@transcribe-cpp'),
+    );
+  }
+  if (__dirname.includes('app.asar')) {
+    const unpackedDir = __dirname.replace('app.asar', 'app.asar.unpacked');
+    candidateRoots.push(
+      path.resolve(unpackedDir, '..', '..', 'node_modules', '@transcribe-cpp'),
+    );
+  }
+
+  for (const root of candidateRoots) {
+    for (const tuple of tuples) {
+      const candidate = path.join(root, tuple, libName);
+      if (fs.existsSync(candidate)) {
+        process.env.TRANSCRIBE_LIBRARY = candidate;
+        return;
+      }
+    }
+  }
+}
+
+export interface EngineTranscribeOptions {
+  language: string; // 'auto' or ISO code like 'es', 'en'
+  useVad: boolean;
+  vocabulary: string[];
+}
+
+export interface EngineTranscribeOutput {
+  text: string;
+  rawText: string;
+  language: string;
+  inferenceMs: number;
+  speechSamples: number;
+  hadSpeech: boolean;
+}
+
+const SAMPLE_RATE = 16000;
+const SEGMENT_GAP_SAMPLES = Math.floor(SAMPLE_RATE * 0.08); // 80 ms silence between stitched VAD segments
+
+export class SpeechEngine {
+  private mod: TranscribeCpp | null = null;
+  private asrModel: TranscribeCppModule.TranscribeModel | null = null;
+  private asrSession: TranscribeCppModule.Session | null = null;
+  private vadModel: TranscribeCppModule.TranscribeModel | null = null;
+  private vadSession: TranscribeCppModule.VadSession | null = null;
+
+  private loadedAsrPath: string | null = null;
+  private loadedVadPath: string | null = null;
+  private backendDescription = 'Sin cargar';
+  private supportsVocabulary = false;
+
+  private loadPromise: Promise<void> | null = null;
+  private previewAbort: AbortController | null = null;
+  private finalInFlight = false;
+  private runChain: Promise<unknown> = Promise.resolve();
+
+  isLoaded(): boolean {
+    return Boolean(this.asrModel && this.asrSession);
+  }
+
+  getBackendDescription(): string {
+    return this.backendDescription;
+  }
+
+  async load(asrPath: string, vadPath: string | null): Promise<void> {
+    if (
+      this.asrModel &&
+      this.asrSession &&
+      this.loadedAsrPath === asrPath &&
+      this.loadedVadPath === vadPath
+    ) {
+      return;
+    }
+
+    if (this.loadPromise) {
+      await this.loadPromise;
+      if (this.loadedAsrPath === asrPath && this.loadedVadPath === vadPath) {
+        return;
+      }
+    }
+
+    this.loadPromise = this.doLoad(asrPath, vadPath);
+    try {
+      await this.loadPromise;
+    } finally {
+      this.loadPromise = null;
+    }
+  }
+
+  private async doLoad(asrPath: string, vadPath: string | null): Promise<void> {
+    this.disposeModels();
+
+    if (!this.mod) {
+      ensureUnpackedTranscribeLibraryEnv();
+      this.mod = await importEsm<TranscribeCpp>('transcribe-cpp');
+    }
+
+    const { TranscribeModel } = this.mod;
+
+    // Load ASR with auto backend (Vulkan on Windows, Metal on Apple Silicon, CPU fallback)
+    let asr: TranscribeCppModule.TranscribeModel;
+    try {
+      asr = await TranscribeModel.load(asrPath, { backend: 'auto' });
+    } catch (gpuErr) {
+      console.warn(
+        '[SpeechEngine] Auto backend failed, falling back to CPU:',
+        gpuErr,
+      );
+      asr = await TranscribeModel.load(asrPath, { backend: 'cpu' });
+    }
+
+    const asrSession = asr.createSession();
+    const device = asr.device;
+    this.asrModel = asr;
+    this.asrSession = asrSession;
+    this.loadedAsrPath = asrPath;
+    this.supportsVocabulary = asr.supports('vocabulary');
+    this.backendDescription = device
+      ? `${device.description} (${asr.backend})`
+      : asr.backend;
+
+    // Load Silero VAD on CPU (tiny 1.18 MB model, ultra fast, avoids GPU contention)
+    if (vadPath) {
+      try {
+        const vad = await TranscribeModel.load(vadPath, { backend: 'cpu' });
+        const vadSession = vad.createVadSession();
+        this.vadModel = vad;
+        this.vadSession = vadSession;
+        this.loadedVadPath = vadPath;
+      } catch (vadErr) {
+        console.warn('[SpeechEngine] Silero VAD failed to load:', vadErr);
+        this.vadModel = null;
+        this.vadSession = null;
+        this.loadedVadPath = null;
+      }
+    }
+  }
+
+  async transcribeFinal(
+    pcm16k: Float32Array,
+    options: EngineTranscribeOptions,
+  ): Promise<EngineTranscribeOutput> {
+    if (!this.asrSession) {
+      throw new Error('El modelo de voz aún no está cargado.');
+    }
+
+    // Cancel any running live preview so the final pass runs immediately
+    this.cancelPreview();
+    this.finalInFlight = true;
+
+    const job = this.enqueue(async () => {
+      try {
+        return await this.executeTranscribe(pcm16k, options, undefined);
+      } finally {
+        this.finalInFlight = false;
+      }
+    });
+
+    return job;
+  }
+
+  async transcribePreview(
+    pcm16k: Float32Array,
+    options: EngineTranscribeOptions,
+  ): Promise<EngineTranscribeOutput | null> {
+    if (!this.asrSession || this.finalInFlight) {
+      return null;
+    }
+
+    // Abort previous preview if still running
+    this.cancelPreview();
+    const controller = new AbortController();
+    this.previewAbort = controller;
+
+    // Limit live preview window to the most recent 14 seconds to stay snappy
+    const maxPreviewSamples = SAMPLE_RATE * 14;
+    const slice =
+      pcm16k.length > maxPreviewSamples
+        ? pcm16k.subarray(pcm16k.length - maxPreviewSamples)
+        : pcm16k;
+
+    try {
+      return await this.enqueue(async () => {
+        if (controller.signal.aborted || this.finalInFlight) return null;
+        return await this.executeTranscribe(
+          slice,
+          { ...options, useVad: false },
+          controller.signal,
+        );
+      });
+    } catch {
+      return null;
+    } finally {
+      if (this.previewAbort === controller) {
+        this.previewAbort = null;
+      }
+    }
+  }
+
+  cancelPreview(): void {
+    this.previewAbort?.abort();
+    this.previewAbort = null;
+  }
+
+  dispose(): void {
+    this.cancelPreview();
+    this.disposeModels();
+  }
+
+  private disposeModels(): void {
+    try {
+      this.asrSession?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
+      this.asrModel?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
+      this.vadSession?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
+      this.vadModel?.dispose();
+    } catch {
+      // ignore
+    }
+    this.asrSession = null;
+    this.asrModel = null;
+    this.vadSession = null;
+    this.vadModel = null;
+    this.loadedAsrPath = null;
+    this.loadedVadPath = null;
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.runChain.then(fn, fn);
+    this.runChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private async executeTranscribe(
+    pcm16k: Float32Array,
+    options: EngineTranscribeOptions,
+    signal?: AbortSignal,
+  ): Promise<EngineTranscribeOutput> {
+    if (!this.asrSession) {
+      throw new Error('Sesión de transcripción no inicializada.');
+    }
+
+    const t0 = performance.now();
+
+    if (pcm16k.length < SAMPLE_RATE * 0.12) {
+      return {
+        text: '',
+        rawText: '',
+        language: '',
+        inferenceMs: 0,
+        speechSamples: 0,
+        hadSpeech: false,
+      };
+    }
+
+    // Quick RMS silence guard for dead-quiet mic buffers
+    const peak = computePeak(pcm16k);
+    if (peak < 0.0025) {
+      return {
+        text: '',
+        rawText: '',
+        language: '',
+        inferenceMs: Math.round(performance.now() - t0),
+        speechSamples: 0,
+        hadSpeech: false,
+      };
+    }
+
+    let inputForAsr = pcm16k;
+
+    if (options.useVad && this.vadSession) {
+      try {
+        const vadRes = await this.vadSession.run(pcm16k, {
+          threshold: 0.42,
+          minSpeechMs: 160,
+          minSilenceMs: 280,
+          speechPadMs: 120,
+          signal,
+        });
+        if (signal?.aborted) {
+          return {
+            text: '',
+            rawText: '',
+            language: '',
+            inferenceMs: Math.round(performance.now() - t0),
+            speechSamples: 0,
+            hadSpeech: false,
+          };
+        }
+        if (vadRes.segments.length === 0) {
+          // If VAD found no speech at all, treat as silence to avoid hallucinations
+          return {
+            text: '',
+            rawText: '',
+            language: '',
+            inferenceMs: Math.round(performance.now() - t0),
+            speechSamples: 0,
+            hadSpeech: false,
+          };
+        }
+        inputForAsr = stitchVadSegments(pcm16k, vadRes.segments);
+      } catch (vadErr) {
+        console.warn('[SpeechEngine] VAD run failed, using full audio:', vadErr);
+      }
+    }
+
+    const transcribeOpts: TranscribeCppModule.TranscribeOptions = {
+      timestamps: 'none',
+      signal,
+    };
+
+    if (options.language && options.language !== 'auto') {
+      transcribeOpts.language = options.language;
+    }
+
+    if (this.supportsVocabulary && options.vocabulary.length > 0) {
+      transcribeOpts.vocabulary = options.vocabulary.slice(0, 64);
+    }
+
+    const result = await this.asrSession.run(inputForAsr, transcribeOpts);
+    const inferenceMs = Math.round(performance.now() - t0);
+
+    return {
+      text: result.text.trim(),
+      rawText: result.rawText.trim(),
+      language: result.language,
+      inferenceMs,
+      speechSamples: inputForAsr.length,
+      hadSpeech: result.text.trim().length > 0,
+    };
+  }
+}
+
+function stitchVadSegments(
+  pcm: Float32Array,
+  segments: Array<{ startSample: number; endSample: number }>,
+): Float32Array {
+  let totalLength = 0;
+  const clamped: Array<{ start: number; end: number }> = [];
+
+  for (const seg of segments) {
+    const start = Math.max(0, Math.min(pcm.length, seg.startSample));
+    const end = Math.max(start, Math.min(pcm.length, seg.endSample));
+    if (end > start) {
+      if (clamped.length > 0) {
+        totalLength += SEGMENT_GAP_SAMPLES;
+      }
+      totalLength += end - start;
+      clamped.push({ start, end });
+    }
+  }
+
+  if (clamped.length === 0) return pcm;
+
+  const out = new Float32Array(totalLength);
+  let offset = 0;
+  for (let i = 0; i < clamped.length; i++) {
+    const { start, end } = clamped[i];
+    if (i > 0) {
+      offset += SEGMENT_GAP_SAMPLES;
+    }
+    out.set(pcm.subarray(start, end), offset);
+    offset += end - start;
+  }
+  return out;
+}
+
+function computePeak(pcm: Float32Array): number {
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i += 4) {
+    const v = Math.abs(pcm[i]);
+    if (v > peak) peak = v;
+  }
+  return peak;
+}

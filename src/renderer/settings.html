@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Voku</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body class="console-body">
+    <div class="console-layout">
+      <aside class="rail">
+        <div class="brand">
+          <h1 class="brand-title">Voku</h1>
+          <div class="brand-status">
+            <span id="sidebarDot" class="status-dot" data-state="loading"></span>
+            <span id="sidebarStatusText">Iniciando…</span>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="Secciones">
+          <button class="nav-btn is-active" type="button" data-tab="status">
+            Estado
+          </button>
+          <button class="nav-btn" type="button" data-tab="shortcut">
+            Atajo y pegado
+          </button>
+          <button class="nav-btn" type="button" data-tab="dictionary">
+            Diccionario
+          </button>
+          <button class="nav-btn" type="button" data-tab="history">
+            Historial
+          </button>
+          <button class="nav-btn" type="button" data-tab="models">
+            Modelos
+          </button>
+          <button class="nav-btn" type="button" data-tab="updates">
+            Actualizaciones
+          </button>
+        </nav>
+
+        <div class="rail-footer">
+          <span id="railBackend">Parakeet Ultra</span>
+          <span>100 % local, sin nube</span>
+        </div>
+      </aside>
+
+      <main class="main-pane">
+        <!-- Tab 1: Estado y prueba -->
+        <section id="tab-status" class="panel is-active">
+          <h2 class="panel-heading">Estado y prueba</h2>
+          <p class="panel-lead">
+            Dicta en cualquier aplicación con tu atajo global usando Parakeet Ultra 100 % local.
+          </p>
+
+          <div id="updateAvailableBanner" class="banner is-hidden">
+            <span id="updateBannerText">
+              Hay una nueva versión disponible.
+            </span>
+            <button id="bannerUpdateBtn" class="btn btn-primary btn-sm" type="button">
+              Ver actualización
+            </button>
+          </div>
+
+          <div id="macAccessBanner" class="banner is-hidden">
+            <span>
+              Activa el permiso de Accesibilidad en macOS para pegar automáticamente en cualquier campo de texto.
+            </span>
+            <button id="grantAccessBtn" class="btn btn-sm" type="button">
+              Autorizar
+            </button>
+          </div>
+
+          <div id="modelMissingBanner" class="banner is-error is-hidden">
+            <span id="modelMissingText">
+              Falta descargar Parakeet Ultra para comenzar a dictar.
+            </span>
+            <button id="bannerDownloadBtn" class="btn btn-primary btn-sm" type="button">
+              Descargar ahora
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Atajo activo</div>
+              <div class="setting-hint" id="statusShortcutHint">
+                Pulsa una vez para empezar a hablar y otra vez para transcribir y pegar.
+              </div>
+            </div>
+            <div class="inline-actions">
+              <div id="statusKeycaps" class="keycap-group"></div>
+              <button id="goShortcutBtn" class="btn btn-sm" type="button">
+                Cambiar
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Micrófono</div>
+              <div class="setting-hint">
+                Dispositivo de entrada usado al dictar.
+              </div>
+            </div>
+            <select id="micSelect" class="control-select" aria-label="Micrófono"></select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Iniciar al abrir sesión</div>
+              <div class="setting-hint" id="statusLaunchAtLoginHint">
+                Arranca automáticamente en segundo plano al encender el equipo.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="statusLaunchAtLoginToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Liberar memoria en reposo</div>
+              <div class="setting-hint">
+                Descarga el modelo y la GPU automáticamente cuando no dictas para consumir lo mínimo.
+              </div>
+            </div>
+            <select id="statusIdleUnloadSelect" class="control-select">
+              <option value="0">Al terminar cada dictado (mínimo consumo)</option>
+              <option value="30">Tras 30 segundos en reposo</option>
+              <option value="60">Tras 1 minuto en reposo (recomendado)</option>
+              <option value="180">Tras 3 minutos en reposo</option>
+              <option value="-1">Mantener siempre cargado</option>
+            </select>
+          </div>
+
+          <div class="setting-row is-stacked">
+            <div class="inline-actions" style="justify-content: space-between;">
+              <div class="setting-title">Nivel de entrada</div>
+              <button id="micTestBtn" class="btn btn-sm" type="button">
+                Probar micrófono
+              </button>
+            </div>
+            <div class="meter-track">
+              <div id="micMeterFill" class="meter-fill"></div>
+            </div>
+          </div>
+
+          <div class="setting-row is-stacked" style="border-bottom: none;">
+            <div class="row-header">
+              <div class="setting-copy">
+                <div class="setting-title">Prueba rápida</div>
+                <div class="setting-hint">
+                  Haz clic en el cuadro de abajo y pulsa tu atajo (o el botón) para verificar transcripción y pegado.
+                </div>
+              </div>
+              <button id="quickDictateBtn" class="btn btn-primary" type="button">
+                Dictar ahora
+              </button>
+            </div>
+            <textarea
+              id="testTextarea"
+              class="control-textarea"
+              placeholder="Haz clic aquí y pulsa tu atajo para dictar una frase de prueba…"
+            ></textarea>
+          </div>
+        </section>
+
+        <!-- Tab 2: Atajo y pegado -->
+        <section id="tab-shortcut" class="panel">
+          <h2 class="panel-heading">Atajo y pegado</h2>
+          <p class="panel-lead">
+            Configura una combinación corta de dos teclas sin interferir con atajos del sistema.
+          </p>
+
+          <div class="setting-row is-stacked">
+            <div class="setting-copy">
+              <div class="setting-title">Combinación global</div>
+              <div class="setting-hint">
+                Por defecto usa Alt + H en Windows y Option + H en macOS. Pulsa Esc mientras grabas para cancelar sin pegar.
+              </div>
+            </div>
+
+            <div id="shortcutRecorder" class="shortcut-recorder">
+              <div id="recorderDisplay" class="keycap-group"></div>
+              <button id="recordShortcutBtn" class="btn btn-sm" type="button">
+                Grabar atajo
+              </button>
+            </div>
+
+            <div class="preset-row" id="presetRow"></div>
+            <div id="shortcutFeedback" class="feedback-msg"></div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Modo de activación</div>
+              <div class="setting-hint">
+                Un toque es más cómodo para frases largas; mantener presionado funciona tipo walkie-talkie.
+              </div>
+            </div>
+            <select id="activationModeSelect" class="control-select">
+              <option value="toggle">Un toque inicia / otro detiene</option>
+              <option value="hold">Mantener presionado al hablar</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Idioma</div>
+              <div class="setting-hint">
+                Parakeet Ultra detecta español, inglés y 23 idiomas automáticamente.
+              </div>
+            </div>
+            <select id="languageSelect" class="control-select">
+              <option value="auto">Automático (Español / English / …)</option>
+              <option value="es">Español</option>
+              <option value="en">English</option>
+              <option value="pt">Português</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+              <option value="it">Italiano</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Pegar automáticamente donde esté el cursor</div>
+              <div class="setting-hint">
+                Si lo desactivas, solo copia el resultado al portapapeles.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="autoPasteToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Preservar portapapeles anterior</div>
+              <div class="setting-hint">
+                Restaura lo que tenías copiado instantes después de pegar el dictado.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="preserveClipboardToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div id="pasteMethodRow" class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Método de pegado en Windows</div>
+              <div class="setting-hint">
+                Ctrl + V funciona en casi todas las apps; Shift + Insert sirve en terminales clásicas.
+              </div>
+            </div>
+            <select id="pasteMethodSelect" class="control-select">
+              <option value="ctrl-v">Ctrl + V (estándar)</option>
+              <option value="shift-insert">Shift + Insert</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Filtrado de silencios (Silero VAD)</div>
+              <div class="setting-hint">
+                Recorta pausas largas y evita texto fantasma cuando hay ruido de fondo.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="useVadToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Vista previa en vivo en la píldora</div>
+              <div class="setting-hint">
+                Muestra texto parcial mientras hablas antes de finalizar y pegar.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="streamingPreviewToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Sonidos sutiles al iniciar y terminar</div>
+              <div class="setting-hint">
+                Confirmación auditiva corta para no tener que mirar la pantalla.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="playSoundsToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Iniciar al abrir sesión</div>
+              <div class="setting-hint" id="launchAtLoginHint">
+                Arranca minimizado en la bandeja / barra de menú al iniciar el sistema.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="launchAtLoginToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Tab 3: Diccionario -->
+        <section id="tab-dictionary" class="panel">
+          <h2 class="panel-heading">Diccionario y limpieza</h2>
+          <p class="panel-lead">
+            Envia términos técnicos directamente al vocabulario de Parakeet Ultra y corrige alias frecuentes.
+          </p>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Quitar muletillas vocales</div>
+              <div class="setting-hint">
+                Elimina vacilaciones aisladas como "eh", "mmm", "uh" sin alterar palabras reales.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="removeFillersToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row is-stacked" style="border-bottom: none;">
+            <div class="inline-actions" style="justify-content: space-between;">
+              <div>
+                <div class="setting-title">Palabras personalizadas</div>
+                <div class="setting-hint">
+                  Los nombres en CamelCase (ej. NextAuth, OpenCode) también reconocen su versión separada por espacios.
+                </div>
+              </div>
+              <button id="importT3Btn" class="btn btn-sm" type="button">
+                Importar de T3 Code
+              </button>
+            </div>
+
+            <form id="wordForm" class="word-form">
+              <input
+                id="wordTermInput"
+                class="control-input"
+                type="text"
+                placeholder="Término correcto (ej. T3 Code)"
+                required
+              />
+              <input
+                id="wordAliasesInput"
+                class="control-input"
+                type="text"
+                placeholder="Alias opcionales separados por coma"
+              />
+              <button class="btn btn-primary" type="submit">Agregar</button>
+            </form>
+
+            <div id="dictFeedback" class="feedback-msg"></div>
+            <div id="wordList" class="word-list"></div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Historial -->
+        <section id="tab-history" class="panel">
+          <div class="inline-actions" style="justify-content: space-between; margin-bottom: 6px;">
+            <h2 class="panel-heading" style="margin: 0;">Historial reciente</h2>
+            <button id="clearHistoryBtn" class="btn btn-sm" type="button">
+              Limpiar historial
+            </button>
+          </div>
+          <p class="panel-lead">
+            Últimos dictados guardados localmente para volver a copiarlos en un clic.
+          </p>
+          <div id="historyList" class="history-list"></div>
+        </section>
+
+        <!-- Tab 5: Modelos -->
+        <section id="tab-models" class="panel">
+          <h2 class="panel-heading">Modelos locales</h2>
+          <p class="panel-lead">
+            Reutiliza automáticamente los modelos de T3 Code si ya existen en este equipo o descárgalos de HuggingFace.
+          </p>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Aceleración y memoria</div>
+              <div class="setting-hint" id="modelBackendText">Detectando…</div>
+            </div>
+            <div class="inline-actions">
+              <button id="reloadEngineBtn" class="btn btn-sm" type="button">
+                Cargar ahora
+              </button>
+              <button id="openModelsFolderBtn" class="btn btn-sm" type="button">
+                Abrir carpeta
+              </button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Descarga automática en reposo</div>
+              <div class="setting-hint">
+                El modelo se carga en paralelo mientras hablas y libera el 100 % de RAM y VRAM al reposar.
+              </div>
+            </div>
+            <select id="modelIdleUnloadSelect" class="control-select">
+              <option value="0">Al terminar cada dictado (mínimo consumo)</option>
+              <option value="30">Tras 30 segundos en reposo</option>
+              <option value="60">Tras 1 minuto en reposo (recomendado)</option>
+              <option value="180">Tras 3 minutos en reposo</option>
+              <option value="-1">Mantener siempre cargado</option>
+            </select>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Cuantización de Parakeet Ultra</div>
+              <div class="setting-hint">
+                Q8_0 (706 MB) es exactamente el mismo modelo de T3 Code; Q4_K_M (486 MB) ahorra RAM y disco.
+              </div>
+            </div>
+            <select id="modelQualitySelect" class="control-select">
+              <option value="Q8_0">Q8_0 — Máxima fidelidad (706 MB)</option>
+              <option value="Q4_K_M">Q4_K_M — Más liviano (486 MB)</option>
+            </select>
+          </div>
+
+          <div class="setting-row is-stacked">
+            <div class="inline-actions" style="justify-content: space-between;">
+              <div>
+                <div class="setting-title" id="asrModelName">Parakeet Ultra 0.6B</div>
+                <div class="setting-hint" id="asrModelMeta">Comprobando…</div>
+                <div class="model-path" id="asrModelPath"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting-row is-stacked">
+            <div class="inline-actions" style="justify-content: space-between;">
+              <div>
+                <div class="setting-title" id="vadModelName">Silero VAD v6.2</div>
+                <div class="setting-hint" id="vadModelMeta">Comprobando…</div>
+                <div class="model-path" id="vadModelPath"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="downloadSection" class="setting-row is-stacked" style="border-bottom: none;">
+            <div class="inline-actions" style="justify-content: space-between;">
+              <div id="downloadLabel" class="setting-hint"></div>
+              <button id="downloadModelsBtn" class="btn btn-primary" type="button">
+                Descargar modelos faltantes
+              </button>
+            </div>
+            <div id="downloadProgressWrap" class="progress-bar" style="display: none;">
+              <div id="downloadProgressFill" class="progress-fill"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 6: Actualizaciones -->
+        <section id="tab-updates" class="panel">
+          <h2 class="panel-heading">Actualizaciones</h2>
+          <p class="panel-lead">
+            Actualiza Voku en Windows y macOS directamente desde GitHub Releases sin reinstalar a mano.
+          </p>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title" id="updateCurrentVersion">Versión instalada</div>
+              <div class="setting-hint" id="updateStatusText">Sin comprobar todavía.</div>
+            </div>
+            <div class="inline-actions">
+              <button id="checkUpdatesBtn" class="btn btn-sm" type="button">
+                Buscar actualizaciones
+              </button>
+              <button id="installUpdateBtn" class="btn btn-primary btn-sm" type="button" style="display: none;">
+                Descargar e instalar
+              </button>
+            </div>
+          </div>
+
+          <div id="updateProgressRow" class="setting-row is-stacked" style="display: none;">
+            <div id="updateProgressLabel" class="setting-hint"></div>
+            <div class="progress-bar">
+              <div id="updateProgressFill" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <div id="updateNotesRow" class="setting-row is-stacked" style="display: none;">
+            <div class="setting-title">Novedades de la versión</div>
+            <div id="updateNotesText" class="setting-hint" style="white-space: pre-wrap;"></div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <div class="setting-title">Buscar automáticamente al abrir</div>
+              <div class="setting-hint">
+                Hace una sola consulta ligera al iniciar sesión sin mantener procesos en segundo plano.
+              </div>
+            </div>
+            <label class="switch">
+              <input id="autoCheckUpdatesToggle" type="checkbox" />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="setting-row is-stacked" style="border-bottom: none;">
+            <div class="setting-copy">
+              <div class="setting-title">Origen de actualizaciones</div>
+              <div class="setting-hint">
+                Apunta por defecto a GitHub Releases por HTTPS (sin cuentas ni límites de API).
+              </div>
+            </div>
+            <div class="inline-actions">
+              <input
+                id="updateServerInput"
+                class="control-input"
+                type="url"
+                style="flex: 1;"
+                placeholder="https://github.com/FelipeAvella/voku/releases/latest/download"
+              />
+              <button id="saveUpdateServerBtn" class="btn btn-sm" type="button">
+                Guardar
+              </button>
+            </div>
+            <div id="updateServerFeedback" class="feedback-msg"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="./settings.js"></script>
+  </body>
+</html>

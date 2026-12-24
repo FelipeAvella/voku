@@ -1,0 +1,110 @@
+{
+  "name": "voku",
+  "productName": "Voku",
+  "version": "0.3.0",
+  "description": "Global, 100% local and private voice dictation for Windows and macOS powered by Parakeet Ultra and Silero VAD.",
+  "author": "Synkru",
+  "license": "MIT",
+  "homepage": "https://github.com/FelipeAvella/voku#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FelipeAvella/voku.git"
+  },
+  "main": "dist/main/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "icons": "node scripts/generate-icons.js",
+    "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json && node scripts/copy-assets.js",
+    "dev": "npm run build && node scripts/launch-electron.js",
+    "start": "node scripts/launch-electron.js",
+    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "test": "npm run build && node --test tests/*.test.js",
+    "pack:win": "npm run icons && npm run build && electron-builder --win --dir",
+    "dist:win": "npm run icons && npm run build && electron-builder --win",
+    "dist:mac": "npm run icons && npm run build && electron-builder --mac",
+    "publish:github": "node scripts/publish-github-release.mjs"
+  },
+  "dependencies": {
+    "koffi": "^3.0.2",
+    "transcribe-cpp": "^0.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.3"
+  },
+  "build": {
+    "appId": "com.synkru.voku",
+    "productName": "Voku",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/@koromix/**/*",
+      "node_modules/koffi/**/*",
+      "node_modules/@transcribe-cpp/**/*",
+      "node_modules/transcribe-cpp/**/*"
+    ],
+    "files": [
+      "dist/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Voku",
+      "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "Voku Portable ${version}.exe"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Voku necesita acceso al micrófono para transcribir tu voz localmente sin enviar audio a la nube.",
+        "NSAccessibilityUsageDescription": "Voku necesita permiso de Accesibilidad para pegar el texto dictado automáticamente en cualquier campo de texto."
+      }
+    }
+  }
+}

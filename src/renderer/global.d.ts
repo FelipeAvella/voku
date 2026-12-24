@@ -1,0 +1,165 @@
+type DictationPhase =
+  | 'idle'
+  | 'loading-model'
+  | 'recording'
+  | 'transcribing'
+  | 'pasted'
+  | 'error';
+
+type ActivationMode = 'toggle' | 'hold';
+type PasteMethod = 'ctrl-v' | 'shift-insert';
+
+interface CustomWordEntry {
+  term: string;
+  aliases: string[];
+}
+
+interface HistoryItem {
+  id: string;
+  timestamp: number;
+  text: string;
+  rawText: string;
+  durationMs: number;
+  inferenceMs: number;
+  language?: string;
+  pasted: boolean;
+}
+
+interface AppSettings {
+  shortcut: string;
+  activationMode: ActivationMode;
+  language: string;
+  microphoneDeviceId: string;
+  useVad: boolean;
+  removeFillerWords: boolean;
+  preserveClipboard: boolean;
+  autoPaste: boolean;
+  pasteMethod: PasteMethod;
+  playSounds: boolean;
+  showPillWhenIdle: boolean;
+  launchAtLogin: boolean;
+  streamingPreview: boolean;
+  customWords: CustomWordEntry[];
+  modelQuality: 'Q8_0' | 'Q4_K_M';
+  idleUnloadSeconds: number;
+  updateServerUrl: string;
+  autoCheckUpdates: boolean;
+}
+
+type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready-to-install'
+  | 'installing'
+  | 'error';
+
+interface UpdateStateSnapshot {
+  phase: UpdatePhase;
+  currentVersion: string;
+  latestVersion: string | null;
+  releasedAt: string | null;
+  notes: string | null;
+  serverUsed: string | null;
+  downloadPercent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  error: string | null;
+  lastCheckedAt: number | null;
+  canSelfInstall: boolean;
+}
+
+interface ModelFileStatus {
+  id: 'asr' | 'vad';
+  name: string;
+  filename: string;
+  path: string | null;
+  source: 't3-shared' | 'local-cache' | 'missing';
+  sizeBytes: number;
+  downloadUrl: string;
+}
+
+interface ModelStatusSnapshot {
+  ready: boolean;
+  engineLoaded: boolean;
+  loading: boolean;
+  backend: string;
+  asr: ModelFileStatus;
+  vad: ModelFileStatus;
+  downloadProgress: {
+    active: boolean;
+    fileId: 'asr' | 'vad' | null;
+    filename: string;
+    receivedBytes: number;
+    totalBytes: number;
+    percent: number;
+  };
+  error: string | null;
+}
+
+interface DictationStatusPayload {
+  phase: DictationPhase;
+  message: string;
+  partialText?: string;
+  finalText?: string;
+  elapsedMs?: number;
+  inferenceMs?: number;
+  shortcutLabel: string;
+  error?: string;
+}
+
+interface PlatformInfo {
+  platform: 'win32' | 'darwin' | 'linux';
+  arch: string;
+  isPackaged: boolean;
+  accessibilityTrusted: boolean;
+  t3CustomWordsAvailable: boolean;
+  shortcutRegistered: boolean;
+  activeShortcut: string;
+}
+
+interface CaptureCommand {
+  action: 'start' | 'stop' | 'cancel';
+  deviceId?: string;
+  playSounds?: boolean;
+  streamingPreview?: boolean;
+}
+
+interface DictadoBridgeApi {
+  getSettings(): Promise<AppSettings>;
+  updateSettings(patch: Partial<AppSettings>): Promise<{
+    settings: AppSettings;
+    shortcutError?: string;
+  }>;
+  importT3Words(): Promise<{ added: number; settings: AppSettings }>;
+  getHistory(): Promise<HistoryItem[]>;
+  clearHistory(): Promise<HistoryItem[]>;
+  copyHistoryItem(text: string): Promise<void>;
+  getModelStatus(): Promise<ModelStatusSnapshot>;
+  downloadModels(): Promise<ModelStatusSnapshot>;
+  reloadEngine(): Promise<ModelStatusSnapshot>;
+  openModelsFolder(): Promise<void>;
+  getUpdateStatus(): Promise<UpdateStateSnapshot>;
+  checkForUpdates(): Promise<UpdateStateSnapshot>;
+  installUpdate(): Promise<UpdateStateSnapshot>;
+  getPlatformInfo(): Promise<PlatformInfo>;
+  requestAccessibility(): Promise<boolean>;
+  toggleDictation(): Promise<void>;
+  cancelDictation(): Promise<void>;
+  submitAudio(pcmBuffer: ArrayBuffer, durationMs: number): Promise<void>;
+  submitPreviewAudio(pcmBuffer: ArrayBuffer): Promise<string>;
+  onStatusChanged(listener: (payload: DictationStatusPayload) => void): () => void;
+  onCaptureCommand(listener: (cmd: CaptureCommand) => void): () => void;
+  onModelStatusChanged(listener: (snapshot: ModelStatusSnapshot) => void): () => void;
+  onUpdateStatusChanged(listener: (snapshot: UpdateStateSnapshot) => void): () => void;
+  onHistoryUpdated(listener: (items: HistoryItem[]) => void): () => void;
+  onSettingsUpdated(listener: (settings: AppSettings) => void): () => void;
+}
+
+interface Window {
+  dictadoApi: DictadoBridgeApi;
+  __selectTab?: (tabId: string) => void;
+}

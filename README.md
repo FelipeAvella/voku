@@ -1,0 +1,41 @@
+# Voku
+
+Dictado por voz global, 100 % local y privado para **Windows** y **macOS**, impulsado por **Parakeet Ultra 0.6B** y **Silero VAD** vía [`transcribe-cpp`](https://github.com/handy-computer/transcribe.cpp).
+
+Parte de la familia de herramientas de **Synkru**.
+
+## Características principales
+
+- **Atajo global de 2 teclas:** `Alt + H` en Windows y `⌥ Option + H` en macOS (personalizable; `Esc` cancela mientras grabas). Soporta modo *un toque* o *mantener presionado*.
+- **100 % local y acelerado por GPU:** Usa **Parakeet Ultra 0.6B** (multilingüe: español, inglés y 23 idiomas más) y **Silero VAD v6.2** sobre **Vulkan** (Windows) o **Metal** (Apple Silicon). Si ya tienes los modelos descargados en `~/.t3/userdata/speech/models/`, Voku los reutiliza sin duplicar espacio; si no, los descarga automáticamente desde HuggingFace.
+- **Consumo mínimo en reposo:** El motor de voz corre en un proceso trabajador aislado (`utilityProcess`) que **no se carga al abrir la app**. Se levanta en paralelo mientras empiezas a hablar y se cierra por completo al reposar (configurable: inmediato, 30 s, 1 min o 3 min), devolviendo el 100 % de RAM y VRAM al sistema operativo.
+- **Pegado automático preservando tu portapapeles:** Pega en cualquier campo de texto donde esté el cursor y restaura lo que tenías copiado instantes después.
+- **Diccionario personal y limpieza de muletillas:** Envía tus términos al vocabulario nativo de Parakeet Ultra, corrige alias fonéticos y limpia vacilaciones vocales (`eh`, `mmm`, `uh`).
+- **Actualizaciones integradas desde GitHub Releases:** Verifica SHA-256, actualiza en su lugar y reinicia automáticamente tanto en Windows como en macOS.
+- **Inicio automático al abrir sesión:** Configurable en Windows (minimizado en la bandeja) y macOS (en la barra de menú).
+
+## Descarga e instalación
+
+Descarga el instalador desde la última versión en [GitHub Releases](https://github.com/FelipeAvella/voku/releases/latest):
+
+- **Windows:** `Voku-Setup-x.y.z.exe` (instalador recomendado) o `Voku-Portable-x.y.z.exe`.
+- **macOS (Apple Silicon):** `Voku-x.y.z-arm64.dmg` — arrastra **Voku.app** a `/Applications`.
+  - La primera vez concede permisos de **Micrófono** y **Accesibilidad** (para pegar con `⌘V`). Si macOS muestra aviso al ser una compilación open-source sin firma de pago, ábrela con clic derecho → **Abrir** o ejecuta `xattr -dr com.apple.quarantine "/Applications/Voku.app"`.
+
+## Desarrollo y publicación
+
+Requisitos: Node.js 22+.
+
+```bash
+npm install
+npm test            # compila y ejecuta pruebas
+npm run dev         # ejecuta en desarrollo
+npm run dist:win    # genera Setup y Portable para Windows
+npm run dist:mac    # genera DMG y ZIP para macOS (ejecutar en Mac)
+```
+
+Al empujar un tag `v*` (por ejemplo `git tag v0.3.1 && git push --tags`), GitHub Actions compila automáticamente Windows (`x64`) y macOS Apple Silicon (`arm64`), genera `latest.json` con firmas SHA-256 y publica la Release para que todas las instalaciones se actualicen en un clic.
+
+## Licencia
+
+[MIT](./LICENSE) — Synkru.
