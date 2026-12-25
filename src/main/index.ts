@@ -75,6 +75,8 @@ let downloadState: ModelStatusSnapshot['downloadProgress'] = {
 };
 
 let hidePillTimer: NodeJS.Timeout | null = null;
+let pillTopmostTimer: NodeJS.Timeout | null = null;
+const PILL_TOPMOST_INTERVAL_MS = 500;
 let idleUnloadTimer: NodeJS.Timeout | null = null;
 let holdReleasePoller: NodeJS.Timeout | null = null;
 let activeLoadPromise: Promise<boolean> | null = null;
@@ -171,6 +173,33 @@ function showPill(): void {
   positionPillNearCursor();
   if (!pillWindow.isVisible()) {
     pillWindow.showInactive();
+  }
+  keepPillOnTop();
+}
+
+// Windows can bury a hidden topmost window behind regular ones while it still
+// reports itself as topmost, and showInactive() does not change its z-order.
+// Re-asserting the level raises it without stealing focus (moveTop() does not
+// restore the topmost band). Repeat while visible so other topmost apps or
+// borderless fullscreen windows opened mid-dictation cannot cover it.
+function keepPillOnTop(): void {
+  if (process.platform !== 'win32') return;
+  stopPillTopmostTimer();
+  const raise = (): void => {
+    if (!pillWindow || pillWindow.isDestroyed() || !pillWindow.isVisible()) {
+      stopPillTopmostTimer();
+      return;
+    }
+    pillWindow.setAlwaysOnTop(true, 'screen-saver');
+  };
+  raise();
+  pillTopmostTimer = setInterval(raise, PILL_TOPMOST_INTERVAL_MS);
+}
+
+function stopPillTopmostTimer(): void {
+  if (pillTopmostTimer) {
+    clearInterval(pillTopmostTimer);
+    pillTopmostTimer = null;
   }
 }
 
