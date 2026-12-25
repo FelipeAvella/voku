@@ -8,6 +8,7 @@ const { postProcessTranscript } = require('../dist/main/post-processor.js');
 const { ModelManager } = require('../dist/main/model-manager.js');
 const { SpeechEngine } = require('../dist/main/speech-engine.js');
 const { compareSemver } = require('../dist/shared/semver.js');
+const { isSecureUpdateUrl } = require('../dist/shared/update-url.js');
 const { DEFAULT_CUSTOM_WORDS } = require('../dist/shared/types.js');
 
 test('compareSemver compares versions accurately', () => {
@@ -108,4 +109,13 @@ test('SpeechEngine loads Parakeet Ultra + Silero VAD and filters silence cleanly
     engine.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('isSecureUpdateUrl rejects plain HTTP feeds except loopback', () => {
+  assert.equal(isSecureUpdateUrl('https://github.com/x/latest.json'), true);
+  assert.equal(isSecureUpdateUrl('http://127.0.0.1:8080/latest.json'), true);
+  assert.equal(isSecureUpdateUrl('http://192.168.1.10/latest.json'), false);
+  assert.equal(isSecureUpdateUrl('http://localhost.evil.com/latest.json'), false);
+  assert.equal(isSecureUpdateUrl('file:///C:/latest.json'), false);
+  assert.equal(isSecureUpdateUrl('nope'), false);
 });

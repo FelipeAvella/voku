@@ -736,7 +736,6 @@ function applyLaunchAtLogin(enabled: boolean): void {
     } else if (process.platform === 'darwin') {
       app.setLoginItemSettings({
         openAtLogin: enabled,
-        openAsHidden: true,
       });
     }
   } catch (err) {
@@ -845,7 +844,7 @@ function rebuildTrayMenu(): void {
       ? [
           {
             label: `Copiar último: "${last.text.slice(0, 34)}${last.text.length > 34 ? '…' : ''}"`,
-            click: () => clipboard.writeText(last.text),
+            click: () => void clipboard.writeText(last.text),
           },
         ]
       : []),
@@ -971,8 +970,8 @@ function registerIpcHandlers(): void {
     return empty;
   });
 
-  ipcMain.handle(IPC_CHANNELS.COPY_HISTORY_ITEM, (_evt, text: string) => {
-    clipboard.writeText(text);
+  ipcMain.handle(IPC_CHANNELS.COPY_HISTORY_ITEM, async (_evt, text: string) => {
+    await clipboard.writeText(text);
   });
 
   ipcMain.handle(IPC_CHANNELS.GET_MODEL_STATUS, () => buildModelStatusSnapshot());
@@ -1062,6 +1061,13 @@ function registerIpcHandlers(): void {
 
 app.on('second-instance', () => {
   showSettingsWindow();
+});
+
+// Voku only shows bundled pages: block navigation (e.g. a file dropped on the window)
+// and popups so foreign content can never reach the preload API.
+app.on('web-contents-created', (_evt, contents) => {
+  contents.on('will-navigate', (ev) => ev.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 });
 
 app.on('window-all-closed', () => {
@@ -1215,7 +1221,7 @@ void app.whenReady().then(async () => {
   let openedAsHidden = false;
   if (app.isPackaged && process.platform === 'darwin') {
     try {
-      openedAsHidden = Boolean(app.getLoginItemSettings().wasOpenedAsHidden);
+      openedAsHidden = Boolean(app.getLoginItemSettings().wasOpenedAtLogin);
     } catch {
       openedAsHidden = false;
     }

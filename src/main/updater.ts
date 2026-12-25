@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { compareSemver } from '../shared/semver';
+import { isSecureUpdateUrl } from '../shared/update-url';
 import {
   DEFAULT_UPDATE_FEED_URL,
   UpdateStateSnapshot,
@@ -106,6 +107,16 @@ export class AppUpdater {
       ? baseUrl
       : `${baseUrl}/latest.json`;
 
+    // The SHA-256 travels in this manifest, so it only protects us over HTTPS
+    if (!isSecureUpdateUrl(manifestUrl)) {
+      this.pendingArtifact = null;
+      return this.setState({
+        phase: 'error',
+        error: 'El servidor de actualizaciones debe usar https://.',
+        lastCheckedAt: Date.now(),
+      });
+    }
+
     try {
       const response = await fetch(manifestUrl, {
         redirect: 'follow',
@@ -120,6 +131,10 @@ export class AppUpdater {
           error: `No se pudo consultar actualizaciones (HTTP ${response.status}).`,
           lastCheckedAt: Date.now(),
         });
+      }
+
+      if (!isSecureUpdateUrl(response.url)) {
+        throw new Error('el servidor redirigió a una dirección sin https.');
       }
 
       const manifest = (await response.json()) as UpdateManifest;

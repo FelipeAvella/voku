@@ -1,18 +1,11 @@
-import { clipboard, NativeImage, systemPreferences } from 'electron';
+import { clipboard, ClipboardItem, systemPreferences } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { PasteMethod } from '../shared/types';
 
 const execFileAsync = promisify(execFile);
 
-interface ClipboardSnapshot {
-  hadImage: boolean;
-  image?: NativeImage;
-  text: string;
-  html: string;
-  rtf: string;
-  bookmark?: { title: string; url: string };
-}
+type ClipboardSnapshot = Record<string, Blob>;
 
 export interface PasteResult {
   pasted: boolean;
@@ -212,8 +205,8 @@ export async function pasteTextAtCursor(
 ): Promise<PasteResult> {
   if (!text) return { pasted: false, copiedOnly: false };
 
-  const snapshot = options.preserveClipboard ? captureClipboard() : null;
-  clipboard.writeText(text);
+  const snapshot = options.preserveClipboard ? await captureClipboard() : null;
+  await clipboard.writeText(text);
 
   if (!options.autoPaste) {
     return { pasted: false, copiedOnly: true };
@@ -249,13 +242,15 @@ export async function pasteTextAtCursor(
   if (ok && snapshot) {
     // Allow target app time to consume clipboard before restoring previous content
     setTimeout(() => {
-      try {
-        if (clipboard.readText() === text) {
-          restoreClipboard(snapshot);
+      void (async () => {
+        try {
+          if ((await clipboard.readText()) === text) {
+            await restoreClipboard(snapshot);
+          }
+        } catch {
+          // ignore restore error
         }
-      } catch {
-        // ignore restore error
-      }
+      })();
     }, 260);
   }
 
@@ -353,31 +348,39 @@ async function sendMacPaste(): Promise<{ ok: boolean; error?: string }> {
   }
 }
 
-function captureClipboard(): ClipboardSnapshot {
-  const image = clipboard.readImage();
-  const hadImage = !image.isEmpty();
-  return {
-    hadImage,
-    image: hadImage ? image : undefined,
-    text: clipboard.readText(),
-    html: clipboard.readHTML(),
-    rtf: clipboard.readRTF(),
-  };
+// Standard formats worth restoring; text/uri-list covers files copied in Explorer/Finder.
+const PRESERVED_CLIPBOARD_TYPES = [
+  'text/plain',
+  'text/html',
+  'text/rtf',
+  'image/png',
+  'text/uri-list',
+];
+
+async function captureClipboard(): Promise<ClipboardSnapshot | null> {
+  try {
+    const snapshot: ClipboardSnapshot = {};
+    for (const item of await clipboard.read()) {
+      for (const type of PRESERVED_CLIPBOARD_TYPES) {
+        if (snapshot[type] || !item.types.includes(type)) continue;
+        // Read eagerly: the payload is gone once the transcript is written
+        const blob = (await item.getType(type)) as Blob;
+        if (blob.size > 0) snapshot[type] = blob;
+      }
+    }
+    return snapshot;
+  } catch (err) {
+    // Never block a dictation because the previous clipboard could not be saved
+    console.warn('[AutoPaste] Could not snapshot clipboard:', err);
+    return null;
+  }
 }
 
-function restoreClipboard(snapshot: ClipboardSnapshot): void {
-  if (snapshot.hadImage && snapshot.image) {
-    clipboard.writeImage(snapshot.image);
-    return;
-  }
-  const data: Electron.Data = {};
-  if (snapshot.text) data.text = snapshot.text;
-  if (snapshot.html) data.html = snapshot.html;
-  if (snapshot.rtf) data.rtf = snapshot.rtf;
-  if (Object.keys(data).length > 0) {
-    clipboard.write(data);
+async function restoreClipboard(snapshot: ClipboardSnapshot): Promise<void> {
+  if (Object.keys(snapshot).length > 0) {
+    await clipboard.write([new ClipboardItem(snapshot)]);
   } else {
-    clipboard.clear();
+    await clipboard.clear();
   }
 }
 
