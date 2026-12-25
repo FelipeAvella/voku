@@ -11,3 +11,26 @@ export function isSecureUpdateUrl(raw: string): boolean {
     return false;
   }
 }
+
+const MAX_REDIRECTS = 10;
+
+/** fetch() that validates every redirect hop, not just the final address. */
+export async function fetchSecureUpdate(
+  url: string,
+  init: Omit<RequestInit, 'redirect'> = {},
+): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!isSecureUpdateUrl(current)) {
+      throw new Error('el servidor de actualizaciones debe usar https en todo el recorrido.');
+    }
+    const response = await fetch(current, { ...init, redirect: 'manual' });
+    const location = response.headers.get('location');
+    if (response.status < 300 || response.status >= 400 || !location) {
+      return response;
+    }
+    await response.body?.cancel();
+    current = new URL(location, current).href;
+  }
+  throw new Error('demasiadas redirecciones en el servidor de actualizaciones.');
+}

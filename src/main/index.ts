@@ -28,6 +28,7 @@ import {
   isAcceleratorStillHeld,
   isAccessibilityTrusted,
   pasteTextAtCursor,
+  requestAccessibility,
 } from './auto-paste';
 import { DownloadProgress, ModelManager } from './model-manager';
 import { postProcessTranscript } from './post-processor';
@@ -1033,7 +1034,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.REQUEST_ACCESSIBILITY, () => {
-    return isAccessibilityTrusted(true);
+    return requestAccessibility();
   });
 
   ipcMain.handle(IPC_CHANNELS.TOGGLE_DICTATION, async () => {

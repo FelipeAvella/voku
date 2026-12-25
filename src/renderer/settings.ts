@@ -4,6 +4,7 @@
   let modelStatus: ModelStatusSnapshot | null = null;
   let updateStatus: UpdateStateSnapshot | null = null;
   let historyItems: HistoryItem[] = [];
+  let accessibilityWatch: number | null = null;
   let isCapturingShortcut = false;
   let currentPhase: DictationPhase = 'idle';
 
@@ -882,7 +883,22 @@
   grantAccessBtn.addEventListener('click', async () => {
     const trusted = await window.dictadoApi.requestAccessibility();
     macAccessBanner.classList.toggle('is-hidden', trusted);
+    if (!trusted) watchAccessibilityGrant();
   });
+
+  // The grant happens in System Settings, so poll until macOS reports it
+  function watchAccessibilityGrant(): void {
+    if (accessibilityWatch !== null) window.clearInterval(accessibilityWatch);
+    const deadline = Date.now() + 5 * 60_000;
+    accessibilityWatch = window.setInterval(async () => {
+      const { accessibilityTrusted } = await window.dictadoApi.getPlatformInfo();
+      if (accessibilityTrusted) macAccessBanner.classList.add('is-hidden');
+      if ((accessibilityTrusted || Date.now() > deadline) && accessibilityWatch !== null) {
+        window.clearInterval(accessibilityWatch);
+        accessibilityWatch = null;
+      }
+    }, 1500);
+  }
 
   bannerUpdateBtn.addEventListener('click', () => selectTab('updates'));
 

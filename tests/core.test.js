@@ -8,7 +8,7 @@ const { postProcessTranscript } = require('../dist/main/post-processor.js');
 const { ModelManager } = require('../dist/main/model-manager.js');
 const { SpeechEngine } = require('../dist/main/speech-engine.js');
 const { compareSemver } = require('../dist/shared/semver.js');
-const { isSecureUpdateUrl } = require('../dist/shared/update-url.js');
+const { fetchSecureUpdate, isSecureUpdateUrl } = require('../dist/shared/update-url.js');
 const { DEFAULT_CUSTOM_WORDS } = require('../dist/shared/types.js');
 
 test('compareSemver compares versions accurately', () => {
@@ -118,4 +118,24 @@ test('isSecureUpdateUrl rejects plain HTTP feeds except loopback', () => {
   assert.equal(isSecureUpdateUrl('http://localhost.evil.com/latest.json'), false);
   assert.equal(isSecureUpdateUrl('file:///C:/latest.json'), false);
   assert.equal(isSecureUpdateUrl('nope'), false);
+});
+
+test('fetchSecureUpdate follows safe redirects and stops at an insecure hop', async (t) => {
+  const http = require('node:http');
+  const server = http.createServer((req, res) => {
+    const to = {
+      '/ok': '/final',
+      '/insecure': 'http://insecure.invalid/latest.json',
+      '/loop': '/loop',
+    }[req.url];
+    if (to) res.writeHead(302, { location: to }).end();
+    else res.end('done');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  assert.equal(await (await fetchSecureUpdate(`${base}/ok`)).text(), 'done');
+  await assert.rejects(fetchSecureUpdate(`${base}/insecure`), /https/);
+  await assert.rejects(fetchSecureUpdate(`${base}/loop`), /redirecciones/);
 });

@@ -1,7 +1,7 @@
 {
   "name": "voku",
   "productName": "Voku",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Global, 100% local and private voice dictation for Windows and macOS powered by Parakeet Ultra and Silero VAD.",
   "author": "Synkru",
   "license": "MIT",
@@ -105,8 +105,10 @@
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Voku necesita acceso al micrófono para transcribir tu voz localmente sin enviar audio a la nube.",
         "NSAccessibilityUsageDescription": "Voku necesita permiso de Accesibilidad para pegar el texto dictado automáticamente en cualquier campo de texto."
-      }
-    }
+      },
+      "identity": null
+    },
+    "afterPack": "scripts/sign-mac.js"
   },
   "overrides": {
     "tar": "^8.0.2",

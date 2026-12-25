@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { compareSemver } from '../shared/semver';
-import { isSecureUpdateUrl } from '../shared/update-url';
+import { fetchSecureUpdate, isSecureUpdateUrl } from '../shared/update-url';
 import {
   DEFAULT_UPDATE_FEED_URL,
   UpdateStateSnapshot,
@@ -118,8 +118,7 @@ export class AppUpdater {
     }
 
     try {
-      const response = await fetch(manifestUrl, {
-        redirect: 'follow',
+      const response = await fetchSecureUpdate(manifestUrl, {
         cache: 'no-store',
         signal: AbortSignal.timeout(8000),
         headers: { 'User-Agent': `voku/${app.getVersion()}` },
@@ -131,10 +130,6 @@ export class AppUpdater {
           error: `No se pudo consultar actualizaciones (HTTP ${response.status}).`,
           lastCheckedAt: Date.now(),
         });
-      }
-
-      if (!isSecureUpdateUrl(response.url)) {
-        throw new Error('el servidor redirigió a una dirección sin https.');
       }
 
       const manifest = (await response.json()) as UpdateManifest;
@@ -261,8 +256,7 @@ export class AppUpdater {
     });
 
     try {
-      const response = await fetch(downloadUrl, {
-        redirect: 'follow',
+      const response = await fetchSecureUpdate(downloadUrl, {
         signal: controller.signal,
         headers: { 'User-Agent': `voku/${app.getVersion()}` },
       });

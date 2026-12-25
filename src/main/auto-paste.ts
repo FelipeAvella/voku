@@ -1,4 +1,4 @@
-import { clipboard, ClipboardItem, systemPreferences } from 'electron';
+import { app, clipboard, ClipboardItem, systemPreferences } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { PasteMethod } from '../shared/types';
@@ -107,6 +107,25 @@ export function isAccessibilityTrusted(prompt = false): boolean {
   } catch {
     return false;
   }
+}
+
+const MAC_BUNDLE_ID = 'com.synkru.voku';
+
+/**
+ * Prompts for Accessibility. A grant given to a build with another code signature
+ * still looks enabled in System Settings but never matches, and toggling it there
+ * does not refresh it, so drop any stale entry before asking again.
+ */
+export async function requestAccessibility(): Promise<boolean> {
+  if (process.platform !== 'darwin' || isAccessibilityTrusted(false)) return true;
+  if (app.isPackaged) {
+    try {
+      await execFileAsync('/usr/bin/tccutil', ['reset', 'Accessibility', MAC_BUNDLE_ID]);
+    } catch (err) {
+      console.warn('[AutoPaste] Could not reset stale Accessibility entry:', err);
+    }
+  }
+  return isAccessibilityTrusted(true);
 }
 
 export function isAnyModifierPressed(): boolean {
