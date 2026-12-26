@@ -64,13 +64,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/voku-signing"
           printf '%s' "$KEYCHAIN_BASE64" | base64 -D > "$RUNNER_TEMP/voku-signing/voku-signing.keychain-db"
           printf '%s' "$KEYCHAIN_PASSWORD" > "$RUNNER_TEMP/voku-signing/keychain-password"
+          # On macOS 15 codesign only finds the key if its keychain is in the search list
+          security list-keychains -d user -s "$RUNNER_TEMP/voku-signing/voku-signing.keychain-db" \
+            "$HOME/Library/Keychains/login.keychain-db"
       - run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           VOKU_SIGNING_DIR: ${{ runner.temp }}/voku-signing
       - name: Remove the signing identity
         if: always()
-        run: rm -rf "$RUNNER_TEMP/voku-signing"
+        run: |
+          security delete-keychain "$RUNNER_TEMP/voku-signing/voku-signing.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/voku-signing"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac-artifacts
