@@ -30,7 +30,11 @@ export async function fetchSecureUpdate(
       return response;
     }
     await response.body?.cancel();
-    current = new URL(location, current).href;
+    const next = new URL(location, current).href;
+    if (current.startsWith('https:') && !next.startsWith('https:')) {
+      throw new Error('el servidor de actualizaciones debe usar https en todo el recorrido.');
+    }
+    current = next;
   }
   throw new Error('demasiadas redirecciones en el servidor de actualizaciones.');
 }

@@ -492,6 +492,7 @@ body.console-body {
 }
 
 .banner.is-hidden,
+.feedback-msg.is-hidden,
 .setting-row.is-hidden,
 .btn.is-hidden {
   display: none;
@@ -880,6 +881,7 @@ body.console-body {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

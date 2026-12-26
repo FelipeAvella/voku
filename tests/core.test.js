@@ -17,6 +17,8 @@ test('compareSemver compares versions accurately', () => {
   assert.equal(compareSemver('0.3.0', '0.3.1'), -1);
   assert.equal(compareSemver('v1.0.0', '0.9.9'), 1);
   assert.equal(compareSemver('0.10.0', '0.3.9'), 1);
+  assert.equal(compareSemver('0.4.0-beta.1', '0.4.0'), -1);
+  assert.equal(compareSemver('0.4.0-beta.1', '0.3.9'), 1);
 });
 
 test('postProcessTranscript removes Spanish/English vocal fillers without deleting real words', () => {
@@ -34,6 +36,35 @@ test('postProcessTranscript removes Spanish/English vocal fillers without deleti
     customWords: [],
   });
   assert.equal(res2, 'Check this out, please.');
+});
+
+test('postProcessTranscript keeps units, foreign words and sentence endings', () => {
+  const clean = (text, language) =>
+    postProcessTranscript(text, { removeFillerWords: true, customWords: [], language });
+  for (const text of [
+    'Una broca de 10 mm de grosor.',
+    'Mide 25 mm. Luego cortamos.',
+    'Batería de 100 Ah.',
+    'Estou em casa com um amigo.',
+    'Wir treffen uns um 8 Uhr.',
+    'Edita el archivo .env ahora.',
+  ]) {
+    assert.equal(clean(text), text);
+  }
+  assert.equal(clean('Nos vemos mañana, eh. ¿Te parece?'), 'Nos vemos mañana. ¿Te parece?');
+  assert.equal(clean('¡Ah, qué bien!'), '¡Qué bien!');
+  assert.equal(clean('Um, check this out.', 'en'), 'Check this out.');
+});
+
+test('postProcessTranscript never rewrites what another word produced', () => {
+  const customWords = [
+    { term: 'T3 Code', aliases: ['te tres code'] },
+    { term: 'Codex', aliases: ['code'] },
+  ];
+  assert.equal(
+    postProcessTranscript('abre te tres code y code', { removeFillerWords: false, customWords }),
+    'abre T3 Code y Codex',
+  );
 });
 
 test('postProcessTranscript applies custom word aliases and CamelCase split matches', () => {
@@ -55,29 +86,20 @@ test('postProcessTranscript applies custom word aliases and CamelCase split matc
   );
 });
 
-test('ModelManager discovers shared T3 Code models if installed locally', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-test-'));
-  try {
-    const mm = new ModelManager(tmpDir);
-    const resolved = mm.resolveModels('Q8_0');
-    const t3Asr = path.join(
-      os.homedir(),
-      '.t3',
-      'userdata',
-      'speech',
-      'models',
-      'parakeet-ultra-Q8_0.gguf',
-    );
-    if (fs.existsSync(t3Asr)) {
-      assert.equal(resolved.asr.source, 't3-shared');
-      assert.equal(resolved.asr.path, t3Asr);
-      assert.equal(resolved.vad.source, 't3-shared');
-    } else {
-      assert.equal(resolved.asr.source, 'missing');
-    }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+test('ModelManager prefers shared T3 Code models and falls back to the installed quality', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-test-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const shared = path.join(home, '.t3', 'userdata', 'speech', 'models');
+  const mm = new ModelManager(path.join(home, 'voku'), [fetch], home);
+  assert.equal(mm.resolveForLoading('Q8_0').asr.source, 'missing');
+
+  fs.mkdirSync(shared, { recursive: true });
+  const q4 = path.join(shared, 'parakeet-ultra-Q4_K_M.gguf');
+  fs.writeFileSync(q4, 'GGUF');
+  fs.truncateSync(q4, 486_280_096); // sparse, takes no disk space
+  assert.equal(mm.resolveModels('Q4_K_M').asr.source, 't3-shared');
+  assert.equal(mm.resolveModels('Q8_0').asr.source, 'missing');
+  assert.equal(mm.resolveForLoading('Q8_0').asr.path, q4);
 });
 
 test('SpeechEngine loads Parakeet Ultra + Silero VAD and filters silence cleanly', async (t) => {

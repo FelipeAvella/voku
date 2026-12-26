@@ -12,6 +12,8 @@
   let meterStream: MediaStream | null = null;
   let meterCtx: AudioContext | null = null;
   let meterRaf: number | null = null;
+  /** Changes whenever the test starts or stops, so a slow microphone can tell it is late */
+  let meterRequest = 0;
 
   // Navigation
   const navButtons = Array.from(
@@ -20,8 +22,12 @@
   const panels = Array.from(document.querySelectorAll<HTMLElement>('.panel'));
 
   function selectTab(tabId: string): void {
+    stopShortcutCapture();
     for (const btn of navButtons) {
-      btn.classList.toggle('is-active', btn.dataset.tab === tabId);
+      const active = btn.dataset.tab === tabId;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     }
     for (const panel of panels) {
       panel.classList.toggle('is-active', panel.id === `tab-${tabId}`);
@@ -128,6 +134,52 @@
   const saveUpdateServerBtn = document.getElementById('saveUpdateServerBtn') as HTMLButtonElement;
   const updateServerFeedback = document.getElementById('updateServerFeedback') as HTMLDivElement;
 
+  const saveErrorBanner = document.getElementById('saveErrorBanner') as HTMLDivElement;
+  const saveErrorText = document.getElementById('saveErrorText') as HTMLSpanElement;
+  const shortcutInactiveBanner = document.getElementById('shortcutInactiveBanner') as HTMLDivElement;
+  const retryShortcutBtn = document.getElementById('retryShortcutBtn') as HTMLButtonElement;
+  const damagedSettingsBanner = document.getElementById('damagedSettingsBanner') as HTMLDivElement;
+  const damagedSettingsText = document.getElementById('damagedSettingsText') as HTMLSpanElement;
+  const micTestFeedback = document.getElementById('micTestFeedback') as HTMLDivElement;
+  const updateProgressBar = document.getElementById('updateProgressBar') as HTMLDivElement;
+
+  /** Saves and redraws; if saving fails, the controls go back to the stored value */
+  async function save(
+    patch: Partial<AppSettings>,
+  ): Promise<{ ok: boolean; shortcutError?: string }> {
+    try {
+      const res = await window.dictadoApi.updateSettings(patch);
+      settings = res.settings;
+      saveErrorBanner.classList.add('is-hidden');
+      return { ok: true, shortcutError: res.shortcutError };
+    } catch (err) {
+      showSaveError('No se pudo guardar el cambio', err);
+      return { ok: false };
+    } finally {
+      renderSettings();
+    }
+  }
+
+  function showSaveError(what: string, err: unknown): void {
+    const detail = err instanceof Error ? err.message : String(err);
+    saveErrorText.textContent = `${what}. Revisa el espacio en disco y vuelve a intentarlo. (Detalle: ${detail})`;
+    saveErrorBanner.classList.remove('is-hidden');
+  }
+
+  function renderPlatformInfo(): void {
+    if (!platformInfo) return;
+    macAccessBanner.classList.toggle('is-hidden', platformInfo.accessibilityTrusted);
+    shortcutInactiveBanner.classList.toggle('is-hidden', platformInfo.shortcutRegistered);
+    const backup = platformInfo.damagedSettingsBackup;
+    damagedSettingsBanner.classList.toggle('is-hidden', !backup);
+    damagedSettingsText.textContent = `El archivo de ajustes estaba dañado y Voku empezó con los valores de fábrica. El anterior quedó guardado como ${backup}.`;
+  }
+
+  async function refreshPlatformInfo(): Promise<void> {
+    platformInfo = await window.dictadoApi.getPlatformInfo();
+    renderPlatformInfo();
+  }
+
   const SHORTCUT_PRESETS = [
     { accel: 'Alt+H', note: 'Recomendado' },
     { accel: 'Alt+Space', note: 'Espacio' },
@@ -228,27 +280,27 @@
       updateServerInput.value = settings.updateServerUrl || '';
     }
 
-    if (micSelect.options.length > 0) {
-      micSelect.value = settings.microphoneDeviceId || '';
-    }
+    selectSavedMicrophone();
 
     pasteMethodRow.style.display = isMac() ? 'none' : 'flex';
 
     // Render shortcut presets
+    const presetHadFocus = presetRow.contains(document.activeElement);
     presetRow.innerHTML = '';
     for (const preset of SHORTCUT_PRESETS) {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'preset-chip';
-      if (settings.shortcut.toLowerCase() === preset.accel.toLowerCase()) {
-        chip.classList.add('is-selected');
-      }
+      const selected = settings.shortcut.toLowerCase() === preset.accel.toLowerCase();
+      chip.classList.toggle('is-selected', selected);
+      chip.setAttribute('aria-pressed', String(selected));
       chip.textContent = formatCompactShortcut(preset.accel);
       chip.title = preset.note;
       chip.addEventListener('click', () => {
         void saveShortcut(preset.accel);
       });
       presetRow.appendChild(chip);
+      if (selected && presetHadFocus) chip.focus();
     }
 
     renderDictionary();
@@ -288,14 +340,14 @@
       delBtn.type = 'button';
       delBtn.className = 'btn btn-ghost btn-sm';
       delBtn.textContent = 'Quitar';
+      delBtn.setAttribute('aria-label', `Quitar ${entry.term}`);
       delBtn.addEventListener('click', async () => {
         if (!settings) return;
         const nextWords = settings.customWords.filter(
           (w) => w.term.toLowerCase() !== entry.term.toLowerCase(),
         );
-        const res = await window.dictadoApi.updateSettings({ customWords: nextWords });
-        settings = res.settings;
-        renderSettings();
+        const { ok } = await save({ customWords: nextWords });
+        if (ok) wordTermInput.focus();
       });
 
       row.appendChild(left);
@@ -327,7 +379,9 @@
       const meta = document.createElement('div');
       meta.className = 'history-meta';
 
-      const timeStr = new Date(item.timestamp).toLocaleTimeString([], {
+      const timeStr = new Date(item.timestamp).toLocaleString([], {
+        day: 'numeric',
+        month: 'short',
         hour: '2-digit',
         minute: '2-digit',
       });
@@ -381,6 +435,9 @@
     } else if (modelStatus.asr.source === 'missing') {
       sidebarDot.dataset.state = 'error';
       sidebarStatusText.textContent = 'Falta modelo';
+    } else if (modelStatus.error) {
+      sidebarDot.dataset.state = 'error';
+      sidebarStatusText.textContent = 'Error del modelo';
     } else {
       sidebarDot.dataset.state = 'ready';
       sidebarStatusText.textContent = 'En reposo (0 MB)';
@@ -388,7 +445,9 @@
 
     railBackend.textContent = modelStatus.engineLoaded
       ? modelStatus.backend
-      : 'En reposo — carga al dictar';
+      : modelStatus.asr.source === 'missing'
+        ? 'Modelo sin descargar'
+        : 'En reposo — carga al dictar';
 
     modelBackendText.textContent = modelStatus.engineLoaded
       ? `Activo en memoria: ${modelStatus.backend}`
@@ -449,6 +508,7 @@
           : `Descargando ${dp.filename}: ${formatBytes(dp.receivedBytes)} / ${formatBytes(dp.totalBytes)} (${dp.percent}%)`;
       downloadProgressWrap.style.display = 'block';
       downloadProgressFill.style.width = `${dp.percent}%`;
+      downloadProgressWrap.setAttribute('aria-valuenow', String(dp.percent));
     } else {
       downloadProgressWrap.style.display = 'none';
       downloadLabel.textContent = modelStatus.error
@@ -483,7 +543,7 @@
 
     updateAvailableBanner.classList.toggle('is-hidden', u.phase !== 'available');
     if (u.phase === 'available' && u.latestVersion) {
-      updateBannerText.textContent = `Nueva versión v${u.latestVersion} disponible en GitHub Releases.`;
+      updateBannerText.textContent = `Nueva versión v${u.latestVersion} disponible.`;
     }
 
     if (u.phase === 'checking') {
@@ -517,6 +577,7 @@
             ? 'Verificando firma SHA-256…'
             : 'Reemplazando archivos y reiniciando…';
       updateProgressFill.style.width = `${u.downloadPercent}%`;
+      updateProgressBar.setAttribute('aria-valuenow', String(u.downloadPercent));
     }
 
     if (u.notes && (u.phase === 'available' || u.phase === 'up-to-date')) {
@@ -548,15 +609,26 @@
         micSelect.appendChild(opt);
       }
 
-      if (settings) {
-        micSelect.value = settings.microphoneDeviceId || '';
-      }
+      selectSavedMicrophone();
     } catch {
       // ignore enumeration errors
     }
   }
 
+  function selectSavedMicrophone(): void {
+    if (!settings || micSelect.options.length === 0) return;
+    const saved = settings.microphoneDeviceId;
+    if (saved && !Array.from(micSelect.options).some((o) => o.value === saved)) {
+      const missing = document.createElement('option');
+      missing.value = saved;
+      missing.textContent = 'No conectado (se usa el predeterminado)';
+      micSelect.appendChild(missing);
+    }
+    micSelect.value = saved;
+  }
+
   function stopMicMeter(): void {
+    meterRequest++;
     if (meterRaf !== null) {
       cancelAnimationFrame(meterRaf);
       meterRaf = null;
@@ -571,6 +643,7 @@
     }
     micMeterFill.style.width = '0%';
     micTestBtn.textContent = 'Probar micrófono';
+    micTestBtn.disabled = false;
   }
 
   async function toggleMicMeter(): Promise<void> {
@@ -579,14 +652,23 @@
       return;
     }
 
+    const request = ++meterRequest;
+    micTestBtn.disabled = true;
+    micTestFeedback.classList.add('is-hidden');
     try {
       const deviceId = settings?.microphoneDeviceId;
-      meterStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          deviceId: deviceId ? { exact: deviceId } : undefined,
-        },
-      });
+      const stream = await navigator.mediaDevices
+        .getUserMedia({ audio: { deviceId: deviceId ? { exact: deviceId } : undefined } })
+        // Same fallback as when dictating
+        .catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
+      if (request !== meterRequest) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      meterStream = stream;
+      micTestBtn.disabled = false;
       await populateMicrophones();
+      if (request !== meterRequest) return;
 
       meterCtx = new AudioContext();
       const src = meterCtx.createMediaStreamSource(meterStream);
@@ -608,17 +690,20 @@
         meterRaf = requestAnimationFrame(tick);
       };
       meterRaf = requestAnimationFrame(tick);
-    } catch {
+    } catch (err) {
+      if (request !== meterRequest) return;
       stopMicMeter();
+      micTestFeedback.textContent = `No se pudo abrir el micrófono. Comprueba que esté conectado y que Voku tenga permiso. (Detalle: ${err instanceof Error ? err.message : String(err)})`;
+      micTestFeedback.classList.remove('is-hidden');
     }
   }
 
   async function saveShortcut(accel: string): Promise<void> {
     shortcutFeedback.textContent = '';
     shortcutFeedback.classList.remove('is-error');
-    const res = await window.dictadoApi.updateSettings({ shortcut: accel });
-    settings = res.settings;
-    renderSettings();
+    const res = await save({ shortcut: accel });
+    await refreshPlatformInfo();
+    if (!res.ok || !settings) return;
     if (res.shortcutError) {
       shortcutFeedback.textContent = res.shortcutError;
       shortcutFeedback.classList.add('is-error');
@@ -650,8 +735,8 @@
       return null;
     }
 
-    // Allow F1-F12 as 1-key shortcut; require at least one modifier for letters/Space
-    if (mods.length === 0 && !/^F([1-9]|1[0-2])$/.test(keyToken)) {
+    // F1-F12 work alone; letters and Space need more than Shift, or typing would trigger them
+    if (mods.every((m) => m === 'Shift') && !/^F([1-9]|1[0-2])$/.test(keyToken)) {
       return null;
     }
 
@@ -660,6 +745,7 @@
 
   function startShortcutCapture(): void {
     isCapturingShortcut = true;
+    void window.dictadoApi.setShortcutCapture(true);
     shortcutRecorder.classList.add('is-capturing');
     recorderDisplay.innerHTML =
       '<span style="color: var(--ink-secondary); font-size: 12.5px;">Pulsa tu combinación (ej. Alt + H)… Esc para cancelar</span>';
@@ -668,6 +754,8 @@
   }
 
   function stopShortcutCapture(): void {
+    if (!isCapturingShortcut) return;
+    void window.dictadoApi.setShortcutCapture(false);
     isCapturingShortcut = false;
     shortcutRecorder.classList.remove('is-capturing');
     recordShortcutBtn.textContent = 'Grabar atajo';
@@ -687,7 +775,7 @@
     const accel = mapKeyboardEventToAccelerator(ev);
     if (!accel) {
       shortcutFeedback.textContent =
-        'Usa un modificador + una letra/Espacio (ej. Alt + H) o una tecla de función (F8).';
+        'Usa Ctrl, Alt o Cmd con una letra o Espacio (ej. Alt + H), o una tecla de función (F8).';
       shortcutFeedback.classList.add('is-error');
       return;
     }
@@ -696,16 +784,23 @@
     void saveShortcut(accel);
   });
 
+  window.addEventListener('blur', stopShortcutCapture);
+  // Permissions and shortcut conflicts change outside this window
+  window.addEventListener('focus', () => void refreshPlatformInfo());
+  navigator.mediaDevices.addEventListener('devicechange', () => void populateMicrophones());
+
   // Wire UI actions
+  retryShortcutBtn.addEventListener('click', () => {
+    if (settings) void saveShortcut(settings.shortcut);
+  });
   goShortcutBtn.addEventListener('click', () => selectTab('shortcut'));
   micTestBtn.addEventListener('click', () => void toggleMicMeter());
 
   micSelect.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       microphoneDeviceId: micSelect.value,
     });
-    settings = res.settings;
-    if (meterStream) {
+    if (meterStream || micTestBtn.disabled) {
       stopMicMeter();
       void toggleMicMeter();
     }
@@ -722,68 +817,57 @@
   });
 
   activationModeSelect.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       activationMode: activationModeSelect.value as ActivationMode,
     });
-    settings = res.settings;
-    renderSettings();
   });
 
   languageSelect.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       language: languageSelect.value,
     });
-    settings = res.settings;
   });
 
   autoPasteToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       autoPaste: autoPasteToggle.checked,
     });
-    settings = res.settings;
   });
 
   preserveClipboardToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       preserveClipboard: preserveClipboardToggle.checked,
     });
-    settings = res.settings;
   });
 
   pasteMethodSelect.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       pasteMethod: pasteMethodSelect.value as PasteMethod,
     });
-    settings = res.settings;
   });
 
   useVadToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       useVad: useVadToggle.checked,
     });
-    settings = res.settings;
   });
 
   streamingPreviewToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       streamingPreview: streamingPreviewToggle.checked,
     });
-    settings = res.settings;
   });
 
   playSoundsToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       playSounds: playSoundsToggle.checked,
     });
-    settings = res.settings;
   });
 
   const handleLaunchAtLoginChange = async (checked: boolean) => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       launchAtLogin: checked,
     });
-    settings = res.settings;
-    renderSettings();
   };
 
   launchAtLoginToggle.addEventListener('change', () => {
@@ -796,11 +880,9 @@
 
   const handleIdleUnloadChange = async (value: string) => {
     const seconds = Number(value);
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       idleUnloadSeconds: Number.isFinite(seconds) ? seconds : 60,
     });
-    settings = res.settings;
-    renderSettings();
   };
 
   statusIdleUnloadSelect.addEventListener('change', () => {
@@ -816,10 +898,9 @@
   });
 
   removeFillersToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       removeFillerWords: removeFillersToggle.checked,
     });
-    settings = res.settings;
   });
 
   wordForm.addEventListener('submit', async (ev) => {
@@ -832,38 +913,54 @@
       .map((s) => s.trim())
       .filter(Boolean);
 
+    // Adding a word again extends it instead of dropping the aliases it had
+    const existing = settings.customWords.find(
+      (w) => w.term.toLowerCase() === term.toLowerCase(),
+    );
     const filtered = settings.customWords.filter(
       (w) => w.term.toLowerCase() !== term.toLowerCase(),
     );
-    const nextWords: CustomWordEntry[] = [{ term, aliases }, ...filtered];
-    const res = await window.dictadoApi.updateSettings({ customWords: nextWords });
-    settings = res.settings;
+    const nextWords: CustomWordEntry[] = [
+      { term, aliases: [...(existing?.aliases ?? []), ...aliases] },
+      ...filtered,
+    ];
+    const { ok } = await save({ customWords: nextWords });
+    if (!ok) return;
     wordTermInput.value = '';
     wordAliasesInput.value = '';
-    dictFeedback.textContent = `Agregado "${term}" al diccionario.`;
-    renderSettings();
+    dictFeedback.textContent = existing
+      ? `Actualizado "${term}" en el diccionario.`
+      : `Agregado "${term}" al diccionario.`;
   });
 
   importT3Btn.addEventListener('click', async () => {
     const res = await window.dictadoApi.importT3Words();
     settings = res.settings;
+    dictFeedback.classList.toggle('is-error', res.added === null);
     dictFeedback.textContent =
-      res.added > 0
-        ? `Importadas ${res.added} palabra(s) nueva(s) desde T3 Code.`
-        : 'Todas tus palabras de T3 Code ya estaban en el diccionario.';
+      res.added === null
+        ? 'No se pudieron importar las palabras de T3 Code.'
+        : res.added > 0
+          ? `Importadas ${res.added} palabra(s) nueva(s) desde T3 Code.`
+          : 'Todas tus palabras de T3 Code ya estaban en el diccionario.';
     renderSettings();
   });
 
   clearHistoryBtn.addEventListener('click', async () => {
-    historyItems = await window.dictadoApi.clearHistory();
+    if (historyItems.length === 0) return;
+    if (!window.confirm('¿Borrar todos los dictados guardados? No se puede deshacer.')) return;
+    try {
+      historyItems = await window.dictadoApi.clearHistory();
+    } catch (err) {
+      showSaveError('No se pudo borrar el historial', err);
+    }
     renderHistory();
   });
 
   modelQualitySelect.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       modelQuality: modelQualitySelect.value as 'Q8_0' | 'Q4_K_M',
     });
-    settings = res.settings;
     modelStatus = await window.dictadoApi.getModelStatus();
     renderModelStatus();
   });
@@ -916,8 +1013,8 @@
     if (accessibilityWatch !== null) window.clearInterval(accessibilityWatch);
     const deadline = Date.now() + 5 * 60_000;
     accessibilityWatch = window.setInterval(async () => {
-      const { accessibilityTrusted } = await window.dictadoApi.getPlatformInfo();
-      if (accessibilityTrusted) macAccessBanner.classList.add('is-hidden');
+      await refreshPlatformInfo();
+      const accessibilityTrusted = Boolean(platformInfo?.accessibilityTrusted);
       if ((accessibilityTrusted || Date.now() > deadline) && accessibilityWatch !== null) {
         window.clearInterval(accessibilityWatch);
         accessibilityWatch = null;
@@ -938,17 +1035,23 @@
   });
 
   autoCheckUpdatesToggle.addEventListener('change', async () => {
-    const res = await window.dictadoApi.updateSettings({
+    await save({
       autoCheckUpdates: autoCheckUpdatesToggle.checked,
     });
-    settings = res.settings;
   });
 
   saveUpdateServerBtn.addEventListener('click', async () => {
     const url = updateServerInput.value.trim();
-    if (!url) return;
-    const res = await window.dictadoApi.updateSettings({ updateServerUrl: url });
-    settings = res.settings;
+    updateServerFeedback.classList.remove('is-error');
+    const { ok } = await save({ updateServerUrl: url });
+    if (!ok || !settings) return;
+    // Left empty, it goes back to the official source
+    if (url && settings.updateServerUrl !== url) {
+      updateServerFeedback.textContent = 'Escribe una dirección que empiece por https://.';
+      updateServerFeedback.classList.add('is-error');
+      return;
+    }
+    updateServerInput.value = settings.updateServerUrl;
     updateServerFeedback.textContent = 'Servidor guardado. Comprobando…';
     updateStatus = await window.dictadoApi.checkForUpdates();
     renderUpdateStatus();
@@ -957,13 +1060,13 @@
   });
 
   // Live IPC subscriptions
-  window.dictadoApi.onStatusChanged((payload) => {
-    currentPhase = payload.phase;
-    if (payload.phase === 'recording') {
+  function renderPhase(phase: DictationPhase): void {
+    currentPhase = phase;
+    if (phase === 'recording') {
       quickDictateBtn.textContent = 'Detener y pegar';
       quickDictateBtn.classList.remove('btn-primary');
       quickDictateBtn.classList.add('btn-rec');
-    } else if (payload.phase === 'transcribing') {
+    } else if (phase === 'transcribing') {
       quickDictateBtn.textContent = 'Transcribiendo…';
     } else {
       quickDictateBtn.textContent = 'Dictar ahora';
@@ -971,7 +1074,9 @@
       quickDictateBtn.classList.add('btn-primary');
     }
     renderModelStatus();
-  });
+  }
+
+  window.dictadoApi.onStatusChanged((payload) => renderPhase(payload.phase));
 
   window.dictadoApi.onModelStatusChanged((snap) => {
     modelStatus = snap;
@@ -1011,9 +1116,7 @@
 
     document.body.dataset.platform = pInfo.platform;
 
-    if (pInfo.platform === 'darwin' && !pInfo.accessibilityTrusted) {
-      macAccessBanner.classList.remove('is-hidden');
-    }
+    renderPlatformInfo();
 
     if (!pInfo.t3CustomWordsAvailable) {
       importT3Btn.style.display = 'none';
@@ -1031,7 +1134,7 @@
     }
 
     renderSettings();
-    renderModelStatus();
+    renderPhase(pInfo.dictationPhase);
     renderUpdateStatus();
     renderHistory();
     await populateMicrophones();

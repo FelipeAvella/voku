@@ -1,34 +1,19 @@
 import { app } from 'electron';
 import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { compareSemver } from '../shared/semver';
+import { parseUpdateManifest, PlatformArtifact, UpdateManifest } from '../shared/update-manifest';
 import { fetchSecureUpdate, isSecureUpdateUrl } from '../shared/update-url';
 import {
   DEFAULT_UPDATE_FEED_URL,
   UpdateStateSnapshot,
 } from '../shared/types';
-
-export { compareSemver };
+import { downloadResumable } from './resumable-download';
 
 const execFileAsync = promisify(execFile);
-
-export interface PlatformArtifact {
-  filename: string;
-  url: string;
-  sha256: string;
-  size: number;
-}
-
-export interface UpdateManifest {
-  version: string;
-  releasedAt?: string;
-  notes?: string;
-  platforms: Record<string, PlatformArtifact>;
-}
 
 export class AppUpdater {
   private state: UpdateStateSnapshot;
@@ -75,7 +60,7 @@ export class AppUpdater {
   }
 
   private selectPlatformArtifact(manifest: UpdateManifest): PlatformArtifact | null {
-    const platforms = manifest.platforms ?? {};
+    const platforms = manifest.platforms;
     if (process.platform === 'win32') {
       if (process.env.PORTABLE_EXECUTABLE_FILE && platforms['win32-x64-portable']) {
         return platforms['win32-x64-portable'];
@@ -89,13 +74,7 @@ export class AppUpdater {
   }
 
   async checkForUpdates(configuredUrl: string): Promise<UpdateStateSnapshot> {
-    if (
-      this.state.phase === 'downloading' ||
-      this.state.phase === 'verifying' ||
-      this.state.phase === 'installing'
-    ) {
-      return this.getState();
-    }
+    if (this.isBusy()) return this.getState();
 
     this.setState({
       phase: 'checking',
@@ -132,8 +111,8 @@ export class AppUpdater {
         });
       }
 
-      const manifest = (await response.json()) as UpdateManifest;
-      if (!manifest || typeof manifest.version !== 'string') {
+      const manifest = parseUpdateManifest(await response.json());
+      if (!manifest) {
         return this.setState({
           phase: 'error',
           error: 'El manifiesto latest.json no contiene una versión válida.',
@@ -165,6 +144,14 @@ export class AppUpdater {
       }
 
       this.pendingArtifact = null;
+      if (cmp > 0) {
+        return this.setState({
+          phase: 'error',
+          latestVersion: manifest.version,
+          error: `Hay una versión nueva (v${manifest.version}), pero todavía no se publicó para este sistema.`,
+          lastCheckedAt: Date.now(),
+        });
+      }
       return this.setState({
         phase: 'up-to-date',
         latestVersion: manifest.version,
@@ -190,6 +177,7 @@ export class AppUpdater {
     configuredUrl: string,
     onBeforeQuit: () => void,
   ): Promise<UpdateStateSnapshot> {
+    if (this.isBusy()) return this.getState();
     if (!app.isPackaged) {
       return this.setState({
         phase: 'error',
@@ -203,7 +191,8 @@ export class AppUpdater {
     }
 
     const pending = this.pendingArtifact;
-    if (!pending) {
+    // Checked again: a second click may have started the download during the check above
+    if (!pending || this.isBusy()) {
       return this.getState();
     }
 
@@ -236,14 +225,9 @@ export class AppUpdater {
     const downloadUrl = /^https?:\/\//i.test(artifact.url)
       ? artifact.url
       : `${baseUrl}/${artifact.url.replace(/^\/+/, '')}`;
+    const updateDir = getUpdateDir();
+    const destPath = path.join(updateDir, artifact.filename);
 
-    const updateDir = path.join(os.tmpdir(), 'voku-updates');
-    fs.mkdirSync(updateDir, { recursive: true });
-    const safeName = path.basename(artifact.filename || 'update.bin');
-    const destPath = path.join(updateDir, safeName);
-    const partPath = `${destPath}.part`;
-
-    this.activeAbort?.abort();
     const controller = new AbortController();
     this.activeAbort = controller;
 
@@ -251,91 +235,36 @@ export class AppUpdater {
       phase: 'downloading',
       downloadPercent: 0,
       receivedBytes: 0,
-      totalBytes: artifact.size || 0,
+      totalBytes: artifact.size,
       error: null,
     });
 
     try {
-      const response = await fetchSecureUpdate(downloadUrl, {
+      fs.rmSync(destPath, { force: true });
+      let lastEmit = 0;
+      // Checks free space and hashes the finished file on disk before it gets its final name
+      await downloadResumable({
+        url: downloadUrl,
+        destPath,
+        sizeBytes: artifact.size,
+        sha256: artifact.sha256,
+        magic: artifact.filename.toLowerCase().endsWith('.zip') ? 'PK' : 'MZ',
+        fetchers: [(url, init) => fetchSecureUpdate(url, init)],
         signal: controller.signal,
-        headers: { 'User-Agent': `voku/${app.getVersion()}` },
+        onProgress: (receivedBytes) => {
+          const done = receivedBytes === artifact.size;
+          const now = Date.now();
+          if (now - lastEmit <= 120 && !done) return;
+          lastEmit = now;
+          this.setState({
+            phase: done ? 'verifying' : 'downloading',
+            receivedBytes,
+            downloadPercent: Math.floor((receivedBytes / artifact.size) * 100),
+          });
+        },
       });
 
-      if (!response.ok || !response.body) {
-        throw new Error(
-          `No se pudo descargar la actualización (HTTP ${response.status}).`,
-        );
-      }
-
-      const totalBytes =
-        Number(response.headers.get('content-length') ?? 0) || artifact.size || 0;
-      let receivedBytes = 0;
-      let lastEmit = 0;
-
-      const hash = crypto.createHash('sha256');
-      const writer = fs.createWriteStream(partPath);
-      const reader = response.body.getReader();
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            hash.update(value);
-            receivedBytes += value.byteLength;
-            if (!writer.write(value)) {
-              await new Promise<void>((resolve) => writer.once('drain', resolve));
-            }
-            const now = Date.now();
-            if (now - lastEmit > 120 || receivedBytes === totalBytes) {
-              lastEmit = now;
-              this.setState({
-                phase: 'downloading',
-                receivedBytes,
-                totalBytes,
-                downloadPercent:
-                  totalBytes > 0
-                    ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100))
-                    : 0,
-              });
-            }
-          }
-        }
-
-        await new Promise<void>((resolve, reject) => {
-          writer.end(() => resolve());
-          writer.on('error', reject);
-        });
-      } catch (err) {
-        writer.destroy();
-        try {
-          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-        } catch {
-          // ignore
-        }
-        throw err;
-      }
-
-      this.setState({ phase: 'verifying', downloadPercent: 100 });
-      const actualSha = hash.digest('hex').toLowerCase();
-      const expectedSha = (artifact.sha256 || '').trim().toLowerCase();
-      if (!expectedSha || actualSha !== expectedSha) {
-        try {
-          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-        } catch {
-          // ignore
-        }
-        throw new Error(
-          'Verificación SHA-256 fallida; la actualización se canceló por seguridad.',
-        );
-      }
-
-      if (fs.existsSync(destPath)) {
-        fs.unlinkSync(destPath);
-      }
-      fs.renameSync(partPath, destPath);
-
-      this.setState({ phase: 'installing' });
+      this.setState({ phase: 'installing', downloadPercent: 100 });
 
       if (process.platform === 'win32') {
         await launchWindowsUpdater(destPath);
@@ -352,22 +281,27 @@ export class AppUpdater {
 
       return this.getState();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       return this.setState({
         phase: 'error',
-        error: msg,
+        error: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      if (this.activeAbort === controller) {
-        this.activeAbort = null;
-      }
+      this.activeAbort = null;
     }
+  }
+
+  isBusy(): boolean {
+    return ['downloading', 'verifying', 'installing'].includes(this.state.phase);
   }
 
   cancel(): void {
     this.activeAbort?.abort();
     this.activeAbort = null;
   }
+}
+
+function getUpdateDir(): string {
+  return path.join(os.tmpdir(), 'voku-updates');
 }
 
 const PORTABLE_SWAP_PID_ENV = 'VOKU_PORTABLE_SWAP_PID';
@@ -379,7 +313,7 @@ const PORTABLE_SWAP_TARGET_ENV = 'VOKU_PORTABLE_SWAP_TARGET';
  * Safe to call shortly after startup; skips any file still locked by the OS.
  */
 export function cleanupStaleUpdateFiles(): void {
-  const updateDir = path.join(os.tmpdir(), 'voku-updates');
+  const updateDir = getUpdateDir();
   if (!fs.existsSync(updateDir)) return;
   try {
     const entries = fs.readdirSync(updateDir);
@@ -417,6 +351,8 @@ export function maybeHandlePortableUpdateSwap(): boolean {
   const oldPidStr = process.env[PORTABLE_SWAP_PID_ENV];
   const srcExe = process.env[PORTABLE_SWAP_SRC_ENV];
   const targetExe = process.env[PORTABLE_SWAP_TARGET_ENV];
+  // Only the portable launcher sets PORTABLE_EXECUTABLE_FILE; the installed app never swaps
+  if (!process.env.PORTABLE_EXECUTABLE_FILE) return false;
   if (!oldPidStr || !srcExe || !targetExe) return false;
 
   const oldPid = Number(oldPidStr);
@@ -428,7 +364,13 @@ export function maybeHandlePortableUpdateSwap(): boolean {
     await new Promise((r) => setTimeout(r, 350));
 
     const backupExe = `${targetExe}.old`;
+    const cleanEnv = { ...process.env };
+    delete cleanEnv[PORTABLE_SWAP_PID_ENV];
+    delete cleanEnv[PORTABLE_SWAP_SRC_ENV];
+    delete cleanEnv[PORTABLE_SWAP_TARGET_ENV];
+    let movedAside = false;
     try {
+      if (isPidAlive(oldPid)) throw new Error('La versión anterior sigue abierta.');
       if (fs.existsSync(backupExe)) {
         try {
           fs.unlinkSync(backupExe);
@@ -437,17 +379,16 @@ export function maybeHandlePortableUpdateSwap(): boolean {
         }
       }
       if (fs.existsSync(targetExe)) {
-        let renamed = false;
         for (let attempt = 0; attempt < 15; attempt++) {
           try {
             fs.renameSync(targetExe, backupExe);
-            renamed = true;
+            movedAside = true;
             break;
           } catch {
             await new Promise((r) => setTimeout(r, 300));
           }
         }
-        if (!renamed) {
+        if (!movedAside) {
           throw new Error('No se pudo reemplazar el ejecutable portable anterior.');
         }
       }
@@ -466,18 +407,7 @@ export function maybeHandlePortableUpdateSwap(): boolean {
         throw new Error('No se pudo copiar el ejecutable portable actualizado.');
       }
 
-      const cleanEnv = { ...process.env };
-      delete cleanEnv[PORTABLE_SWAP_PID_ENV];
-      delete cleanEnv[PORTABLE_SWAP_SRC_ENV];
-      delete cleanEnv[PORTABLE_SWAP_TARGET_ENV];
-
-      const child = spawn(targetExe, [], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        env: cleanEnv,
-      });
-      child.unref();
+      await spawnDetached(targetExe, [], cleanEnv);
 
       try {
         if (fs.existsSync(backupExe)) fs.unlinkSync(backupExe);
@@ -486,9 +416,12 @@ export function maybeHandlePortableUpdateSwap(): boolean {
       }
     } catch {
       try {
-        if (fs.existsSync(backupExe) && !fs.existsSync(targetExe)) {
+        // A half-written copy is worthless: put the previous version back and reopen it
+        if (movedAside) {
+          fs.rmSync(targetExe, { force: true });
           fs.renameSync(backupExe, targetExe);
         }
+        await spawnDetached(targetExe, [], cleanEnv);
       } catch {
         // ignore
       }
@@ -506,33 +439,36 @@ async function launchWindowsUpdater(downloadedFile: string): Promise<void> {
   if (portableTarget) {
     // Launch the downloaded portable GUI binary directly to perform the swap
     // once this process exits — zero PowerShell, zero cmd.exe, zero console flash.
-    const child = spawn(downloadedFile, [], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: {
-        ...process.env,
-        [PORTABLE_SWAP_PID_ENV]: String(process.pid),
-        [PORTABLE_SWAP_SRC_ENV]: downloadedFile,
-        [PORTABLE_SWAP_TARGET_ENV]: portableTarget,
-      },
+    await spawnDetached(downloadedFile, [], {
+      ...process.env,
+      [PORTABLE_SWAP_PID_ENV]: String(process.pid),
+      [PORTABLE_SWAP_SRC_ENV]: downloadedFile,
+      [PORTABLE_SWAP_TARGET_ENV]: portableTarget,
     });
-    child.unref();
     return;
   }
 
   // Launch the NSIS GUI installer directly with electron-builder's native silent
   // auto-update flags (--updated waits cleanly for Voku.exe to exit; /S runs silently;
   // --force-run relaunches Voku.exe directly as the current user) — zero PowerShell or cmd window.
-  const child = spawn(downloadedFile, ['--updated', '--force-run', '/S'], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
+  await spawnDetached(downloadedFile, ['--updated', '--force-run', '/S']);
+}
+
+/** Resolves once the process is running, so Voku never quits for an update that didn't start */
+async function spawnDetached(
+  file: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const child = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true, env });
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', reject);
   });
   child.unref();
 }
 
-function resolveRunningMacAppBundle(): string | null {
+export function resolveRunningMacAppBundle(): string | null {
   let current = process.execPath;
   for (let i = 0; i < 8; i++) {
     if (current.endsWith('.app')) return current;
@@ -555,18 +491,23 @@ async function launchMacUpdater(
   const stagingDir = path.join(workDir, `staging-${Date.now()}`);
   fs.mkdirSync(stagingDir, { recursive: true });
 
-  await execFileAsync('ditto', ['-xk', downloadedZip, stagingDir]);
-
-  const entries = fs.readdirSync(stagingDir);
-  const appEntry = entries.find((name) => name.endsWith('.app'));
-  if (!appEntry) {
+  let newAppPath: string;
+  try {
+    await execFileAsync('/usr/bin/ditto', ['-xk', downloadedZip, stagingDir]);
+    const appEntry = fs
+      .readdirSync(stagingDir, { withFileTypes: true })
+      .find((entry) => entry.isDirectory() && entry.name.endsWith('.app'));
+    if (!appEntry) {
+      throw new Error('El paquete descargado no contiene un archivo .app válido.');
+    }
+    newAppPath = path.join(stagingDir, appEntry.name);
+    await assertSameSigner(targetApp, newAppPath);
+  } catch (err) {
     fs.rmSync(stagingDir, { recursive: true, force: true });
-    throw new Error('El paquete descargado no contiene un archivo .app válido.');
+    throw err;
   }
-  const newAppPath = path.join(stagingDir, appEntry);
 
-  const scriptPath = path.join(workDir, `apply-update-${Date.now()}.sh`);
-  const shScript = `#!/bin/sh
+  const shScript = `
 OLD_PID="$1"
 TARGET_APP="$2"
 NEW_APP="$3"
@@ -586,20 +527,54 @@ if mv "$TARGET_APP" "$BACKUP_APP"; then
     xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
     rm -rf "$BACKUP_APP"
   else
+    # A partial copy would make mv nest the backup inside it
+    rm -rf "$TARGET_APP"
     mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
   fi
 fi
 
 rm -rf "$STAGING_DIR" "$ZIP_FILE"
 open -n "$TARGET_APP"
-rm -f "$0"
 `;
 
-  fs.writeFileSync(scriptPath, shScript, { mode: 0o755 });
-  const child = spawn(
-    '/bin/sh',
-    [scriptPath, String(process.pid), targetApp, newAppPath, stagingDir, downloadedZip],
-    { detached: true, stdio: 'ignore' },
-  );
-  child.unref();
+  // Passed inline: a script file in the temp folder could be edited before it runs
+  await spawnDetached('/bin/sh', [
+    '-c',
+    shScript,
+    'voku-updater',
+    String(process.pid),
+    targetApp,
+    newAppPath,
+    stagingDir,
+    downloadedZip,
+  ]);
+}
+
+/**
+ * The replacement must satisfy the signing requirement macOS already ties this app's
+ * permissions to. Unsigned local builds have no certificate to compare, so they skip it.
+ */
+async function assertSameSigner(currentApp: string, newApp: string): Promise<void> {
+  const { stdout } = await execFileAsync('/usr/bin/codesign', ['-d', '-r-', currentApp]);
+  const requirement = parseCertificateRequirement(stdout);
+  if (!requirement) return;
+  try {
+    await execFileAsync('/usr/bin/codesign', [
+      '--verify',
+      '--deep',
+      '--strict',
+      `-R=${requirement}`,
+      newApp,
+    ]);
+  } catch (err) {
+    console.warn('[Updater] Signature check failed:', err);
+    throw new Error(
+      'La versión descargada no está firmada por Voku; la actualización se canceló por seguridad.',
+    );
+  }
+}
+
+export function parseCertificateRequirement(codesignOutput: string): string | null {
+  const requirement = /^(?:# )?designated => (.+)$/m.exec(codesignOutput)?.[1].trim();
+  return requirement?.includes('certificate') ? requirement : null;
 }
