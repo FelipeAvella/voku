@@ -12,6 +12,7 @@ Parte de la familia de herramientas de **Synkru**.
 - **Pegado automático preservando tu portapapeles:** Pega en cualquier campo de texto donde esté el cursor y restaura lo que tenías copiado instantes después.
 - **Diccionario personal y limpieza de muletillas:** Envía tus términos al vocabulario nativo de Parakeet Ultra, corrige alias fonéticos y limpia vacilaciones vocales (`eh`, `mmm`, `uh`).
 - **Actualizaciones integradas desde GitHub Releases:** Verifica SHA-256, actualiza en su lugar y reinicia automáticamente tanto en Windows como en macOS.
+- **Historial solo en tu equipo:** Guarda los últimos 100 dictados en texto plano en la carpeta de datos de Voku para volver a copiarlos. Bórralos cuando quieras en **Historial → Limpiar historial**.
 - **Inicio automático al abrir sesión:** Configurable en Windows (minimizado en la bandeja) y macOS (en la barra de menú).
 
 ## Descarga e instalación
@@ -20,13 +21,13 @@ Descarga el instalador desde la última versión en [GitHub Releases](https://gi
 
 - **Windows:** `Voku-Setup-x.y.z.exe` (instalador recomendado) o `Voku-Portable-x.y.z.exe`.
 - **macOS (Apple Silicon):** `Voku-x.y.z-arm64.dmg` — arrastra **Voku.app** a `/Applications`.
-  - La primera vez concede permisos de **Micrófono** y **Accesibilidad** (para pegar con `⌘V`). Si macOS muestra aviso al ser una compilación open-source sin firma de pago, ábrela con clic derecho → **Abrir** o ejecuta `xattr -dr com.apple.quarantine "/Applications/Voku.app"`.
+  - La primera vez concede permisos de **Micrófono** y **Accesibilidad** (para pegar con `⌘V`). Si macOS muestra aviso al ser una compilación open-source sin firma de pago, autorízala en **Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente** o ejecuta `xattr -dr com.apple.quarantine "/Applications/Voku.app"`.
 
 ### Si el modelo no se descarga
 
 Voku descarga los modelos al abrirse por primera vez, reanuda la descarga si se corta y verifica su SHA-256. Si tu red o antivirus la bloquea, hazlo a mano:
 
-1. Descarga [`parakeet-ultra-Q8_0.gguf`](https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q8_0.gguf) y [`silero-vad-v6.2-F32.gguf`](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf).
+1. Descarga [`parakeet-ultra-Q8_0.gguf`](https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf) y [`silero-vad-v6.2-F32.gguf`](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf).
 2. Muévelos, sin cambiarles el nombre, a `%APPDATA%\Voku\models` (Windows) o `~/Library/Application Support/Voku/models` (macOS). También puedes abrir la carpeta desde **Modelos → Abrir carpeta de modelos**.
 3. Vuelve a la ventana de Voku: los reconoce al instante.
 
@@ -37,12 +38,14 @@ Requisitos: Node.js 22+.
 ```bash
 npm install
 npm test            # compila y ejecuta pruebas
-npm run dev         # ejecuta en desarrollo
+npm run dev         # ejecuta en desarrollo, con ajustes propios (carpeta "Voku Dev")
 npm run dist:win    # genera Setup y Portable para Windows
 npm run dist:mac    # genera DMG y ZIP para macOS (ejecutar en Mac)
 ```
 
-Al empujar un tag `v*` (por ejemplo `git tag v0.3.1 && git push --tags`), GitHub Actions compila automáticamente Windows (`x64`) y macOS Apple Silicon (`arm64`), genera `latest.json` con firmas SHA-256 y publica la Release para que todas las instalaciones se actualicen en un clic.
+Para publicar desde tus equipos, sube la versión en `package.json`, genera los paquetes en cada sistema y ejecuta `npm run publish:github` en cada uno: el segundo envío conserva en `latest.json` lo que ya publicó el primero. Los paquetes de macOS necesitan la identidad de firma descrita en `scripts/after-pack.js`.
+
+Al empujar un tag `v*` (por ejemplo `git tag v0.3.1 && git push --tags`), GitHub Actions compila automáticamente Windows (`x64`) y macOS Apple Silicon (`arm64`), genera `latest.json` con firmas SHA-256 y publica la Release para que todas las instalaciones se actualicen en un clic. Este camino falla en macOS mientras GitHub Actions no tenga esa identidad de firma.
 
 ## Licencia
 

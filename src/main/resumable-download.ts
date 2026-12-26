@@ -9,6 +9,8 @@ export interface ResumableDownloadOptions {
   destPath: string;
   sizeBytes: number;
   sha256: string;
+  /** First bytes of a valid file, to spot web pages served in its place */
+  magic?: string;
   /** Tried in rotation, so a network stack blocked on this machine doesn't doom every attempt */
   fetchers: FetchLike[];
   signal: AbortSignal;
@@ -87,6 +89,7 @@ async function fetchRemaining(
   fetcher: FetchLike,
 ): Promise<void> {
   const { url, sizeBytes, signal, onProgress } = options;
+  const magic = options.magic ?? 'GGUF';
   const attemptAbort = new AbortController();
   const attemptSignal = AbortSignal.any([signal, attemptAbort.signal]);
   // Raced against every network wait, in case a fetch implementation ignores the signal mid-body
@@ -144,11 +147,11 @@ async function fetchRemaining(
       armStallTimer();
 
       // Captive portals and web filters answer 200 with an HTML page
-      if (startsFile && header.length < 4) {
-        header = Buffer.concat([header, value.subarray(0, 4 - header.length)]);
-        if (!'GGUF'.startsWith(header.toString('latin1'))) {
+      if (startsFile && header.length < magic.length) {
+        header = Buffer.concat([header, value.subarray(0, magic.length - header.length)]);
+        if (!magic.startsWith(header.toString('latin1'))) {
           await file.truncate(0);
-          throw new Error('la red devolvió una página web en lugar del modelo');
+          throw new Error('la red devolvió una página web en lugar del archivo');
         }
       }
       if (received + value.byteLength > sizeBytes) {
@@ -181,11 +184,11 @@ export function describeDownloadError(err: unknown, filename: string): string {
   if (code === 'ENOSPC' || code === 'EDQUOT') {
     hint = 'El disco está lleno. Libera espacio y vuelve a intentarlo.';
   } else if (LOCAL_DISK_ERRORS.has(code)) {
-    hint = 'Windows, macOS o el antivirus no dejan escribir en la carpeta de modelos.';
+    hint = 'Windows, macOS o el antivirus no dejan escribir en la carpeta de destino.';
   } else if (/CERT|SSL|SELF_SIGNED|UNABLE_TO/i.test(detail)) {
-    hint = 'Un antivirus o la red está interceptando la conexión segura con Hugging Face.';
+    hint = 'Un antivirus o la red está interceptando la conexión segura.';
   } else if (/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED/i.test(detail)) {
-    hint = 'No hay conexión a internet o la red bloquea huggingface.co.';
+    hint = 'No hay conexión a internet o la red bloquea la descarga.';
   }
   return `No se pudo descargar ${filename}. ${hint} (Detalle: ${detail})`;
 }
@@ -216,7 +219,7 @@ async function assertFreeSpace(dir: string, neededBytes: number): Promise<void> 
   if (freeBytes < neededBytes + FREE_SPACE_MARGIN_BYTES) {
     const toMb = (bytes: number) => Math.ceil(bytes / (1024 * 1024));
     throw new FatalDownloadError(
-      `No hay espacio para el modelo: faltan por descargar ${toMb(neededBytes)} MB y quedan ${toMb(freeBytes)} MB libres.`,
+      `No hay espacio en el disco: faltan por descargar ${toMb(neededBytes)} MB y quedan ${toMb(freeBytes)} MB libres.`,
     );
   }
 }

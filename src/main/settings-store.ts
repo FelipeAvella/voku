@@ -8,8 +8,10 @@ import {
   DEFAULT_UPDATE_FEED_URL,
   HistoryItem,
 } from '../shared/types';
+import { isSecureUpdateUrl } from '../shared/update-url';
 
 const MAX_HISTORY_ITEMS = 100;
+const LEGACY_FOLDERS = ['Dictado Local', 'dictado-local'];
 
 export class SettingsStore {
   private readonly dir: string;
@@ -18,8 +20,12 @@ export class SettingsStore {
   private settings: AppSettings;
   private history: HistoryItem[];
   private migratedFromLegacy = false;
+  private damagedBackup: string | null = null;
 
-  constructor(userDataDir: string) {
+  constructor(
+    userDataDir: string,
+    private readonly t3SettingsPath: string = getT3ClientSettingsPath(),
+  ) {
     this.dir = userDataDir;
     this.settingsPath = path.join(this.dir, 'settings.json');
     this.historyPath = path.join(this.dir, 'history.json');
@@ -37,16 +43,16 @@ export class SettingsStore {
     return this.migratedFromLegacy;
   }
 
+  /** Name of the copy kept when settings.json could not be read at startup */
+  getDamagedBackup(): string | null {
+    return this.damagedBackup;
+  }
+
+  /** Throws without changing anything if the file cannot be written */
   updateSettings(patch: Partial<AppSettings>): AppSettings {
-    const next: AppSettings = {
-      ...this.settings,
-      ...patch,
-      customWords: patch.customWords
-        ? sanitizeCustomWords(patch.customWords)
-        : this.settings.customWords,
-    };
+    const next = sanitizeSettings(patch, this.settings);
+    this.saveJson(this.settingsPath, next);
     this.settings = next;
-    this.saveJson(this.settingsPath, this.settings);
     return this.getSettings();
   }
 
@@ -61,27 +67,23 @@ export class SettingsStore {
   }
 
   clearHistory(): HistoryItem[] {
+    this.saveJson(this.historyPath, []);
     this.history = [];
-    this.saveJson(this.historyPath, this.history);
+    // Migration copied the history from these folders, so clearing must reach them too
+    for (const folder of LEGACY_FOLDERS) {
+      fs.rmSync(path.join(path.dirname(this.dir), folder, 'history.json'), { force: true });
+    }
     return [];
   }
 
   hasT3ClientSettings(): boolean {
-    return fs.existsSync(getT3ClientSettingsPath());
+    return fs.existsSync(this.t3SettingsPath);
   }
 
-  importT3CustomWords(): { added: number; words: CustomWordEntry[] } {
-    const t3Path = getT3ClientSettingsPath();
-    if (!fs.existsSync(t3Path)) {
-      return { added: 0, words: this.settings.customWords };
-    }
+  /** `added` is null when the words could not be imported */
+  importT3CustomWords(): { added: number | null } {
     try {
-      const raw = JSON.parse(fs.readFileSync(t3Path, 'utf8')) as {
-        speechCustomWords?: CustomWordEntry[];
-      };
-      const imported = Array.isArray(raw.speechCustomWords)
-        ? sanitizeCustomWords(raw.speechCustomWords)
-        : [];
+      const imported = readT3CustomWords(this.t3SettingsPath);
       const existingMap = new Map(
         this.settings.customWords.map((w) => [w.term.toLowerCase(), w]),
       );
@@ -101,9 +103,10 @@ export class SettingsStore {
       }
       const merged = Array.from(existingMap.values());
       this.updateSettings({ customWords: merged });
-      return { added, words: merged };
-    } catch {
-      return { added: 0, words: this.settings.customWords };
+      return { added };
+    } catch (err) {
+      console.warn('[Settings] Could not import T3 Code words:', err);
+      return { added: null };
     }
   }
 
@@ -114,9 +117,8 @@ export class SettingsStore {
   private migrateLegacyIfNeeded(): void {
     if (fs.existsSync(this.settingsPath)) return;
     const appDataParent = path.dirname(this.dir);
-    const legacyCandidates = ['Dictado Local', 'dictado-local'];
     let legacyDir: string | null = null;
-    for (const folder of legacyCandidates) {
+    for (const folder of LEGACY_FOLDERS) {
       const candidate = path.join(appDataParent, folder);
       if (fs.existsSync(path.join(candidate, 'settings.json'))) {
         legacyDir = candidate;
@@ -131,13 +133,9 @@ export class SettingsStore {
         fs.readFileSync(legacySettings, 'utf8'),
       ) as Partial<AppSettings>;
       const migrated: AppSettings = {
-        ...structuredClone(DEFAULT_SETTINGS),
-        ...parsed,
+        ...sanitizeSettings(parsed, DEFAULT_SETTINGS),
         // Point updates to GitHub Releases by default after migration
         updateServerUrl: DEFAULT_UPDATE_FEED_URL,
-        customWords: Array.isArray(parsed.customWords)
-          ? sanitizeCustomWords(parsed.customWords)
-          : structuredClone(DEFAULT_SETTINGS.customWords),
       };
       this.saveJson(this.settingsPath, migrated);
       this.migratedFromLegacy = true;
@@ -155,7 +153,7 @@ export class SettingsStore {
     if (!fs.existsSync(this.settingsPath)) {
       const initial = structuredClone(DEFAULT_SETTINGS);
       // Merge any custom words already configured in T3 Code on first launch
-      const t3Words = readT3CustomWordsQuietly();
+      const t3Words = readT3CustomWordsQuietly(this.t3SettingsPath);
       if (t3Words.length > 0) {
         const byKey = new Map(
           initial.customWords.map((w) => [w.term.toLowerCase(), w]),
@@ -167,22 +165,20 @@ export class SettingsStore {
         }
         initial.customWords = Array.from(byKey.values());
       }
-      this.saveJson(this.settingsPath, initial);
+      try {
+        this.saveJson(this.settingsPath, initial);
+      } catch (err) {
+        // Still usable with defaults; the next change will try to save again
+        console.warn('[Settings] Could not write the initial settings:', err);
+      }
       return initial;
     }
 
     try {
-      const parsed = JSON.parse(
-        fs.readFileSync(this.settingsPath, 'utf8'),
-      ) as Partial<AppSettings>;
-      return {
-        ...structuredClone(DEFAULT_SETTINGS),
-        ...parsed,
-        customWords: Array.isArray(parsed.customWords)
-          ? sanitizeCustomWords(parsed.customWords)
-          : structuredClone(DEFAULT_SETTINGS.customWords),
-      };
-    } catch {
+      return sanitizeSettings(readJson(this.settingsPath), DEFAULT_SETTINGS);
+    } catch (err) {
+      console.warn('[Settings] Unreadable settings.json, starting with defaults:', err);
+      this.damagedBackup = setAsideDamagedFile(this.settingsPath);
       return structuredClone(DEFAULT_SETTINGS);
     }
   }
@@ -190,17 +186,36 @@ export class SettingsStore {
   private loadHistory(): HistoryItem[] {
     if (!fs.existsSync(this.historyPath)) return [];
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.historyPath, 'utf8'));
-      return Array.isArray(parsed) ? (parsed as HistoryItem[]) : [];
-    } catch {
+      const parsed = readJson(this.historyPath);
+      if (!Array.isArray(parsed)) throw new Error('history.json is not a list');
+      return parsed.filter(isHistoryItem).map((item) => {
+        // Older versions also stored the unprocessed transcript, which nothing used
+        const { rawText: _unused, ...rest } = item as HistoryItem & { rawText?: string };
+        return rest;
+      });
+    } catch (err) {
+      console.warn('[Settings] Unreadable history.json, starting empty:', err);
+      setAsideDamagedFile(this.historyPath);
       return [];
     }
   }
 
   private saveJson(filePath: string, data: unknown): void {
     const tmp = `${filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
+    try {
+      const fd = fs.openSync(tmp, 'w', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(data, null, 2), 'utf8');
+        // Otherwise a power cut can leave the renamed file empty
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      retryWhileLocked(() => fs.renameSync(tmp, filePath));
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
   }
 }
 
@@ -208,22 +223,118 @@ export function getT3ClientSettingsPath(): string {
   return path.join(os.homedir(), '.t3', 'userdata', 'client-settings.json');
 }
 
-function readT3CustomWordsQuietly(): CustomWordEntry[] {
-  const t3Path = getT3ClientSettingsPath();
-  if (!fs.existsSync(t3Path)) return [];
+function readT3CustomWords(t3Path: string): CustomWordEntry[] {
+  const raw = JSON.parse(fs.readFileSync(t3Path, 'utf8')) as {
+    speechCustomWords?: unknown;
+  };
+  return Array.isArray(raw.speechCustomWords) ? sanitizeCustomWords(raw.speechCustomWords) : [];
+}
+
+function readT3CustomWordsQuietly(t3Path: string): CustomWordEntry[] {
   try {
-    const raw = JSON.parse(fs.readFileSync(t3Path, 'utf8')) as {
-      speechCustomWords?: CustomWordEntry[];
-    };
-    return Array.isArray(raw.speechCustomWords)
-      ? sanitizeCustomWords(raw.speechCustomWords)
-      : [];
+    return readT3CustomWords(t3Path);
   } catch {
     return [];
   }
 }
 
-function sanitizeCustomWords(entries: CustomWordEntry[]): CustomWordEntry[] {
+function readJson(filePath: string): unknown {
+  return JSON.parse(retryWhileLocked(() => fs.readFileSync(filePath, 'utf8')));
+}
+
+/** Windows antivirus often holds a file for a moment; give up after ~250 ms */
+function retryWhileLocked<T>(fn: () => T): T {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return fn();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
+/** Keeps the unreadable file next to the original so the next save cannot destroy it */
+function setAsideDamagedFile(filePath: string): string | null {
+  const { dir, name, ext } = path.parse(filePath);
+  const backup = `${name}.damaged-${Date.now()}${ext}`;
+  try {
+    fs.renameSync(filePath, path.join(dir, backup));
+    return backup;
+  } catch (err) {
+    console.warn(`[Settings] Could not set aside ${filePath}:`, err);
+    return null;
+  }
+}
+
+function isHistoryItem(value: unknown): value is HistoryItem {
+  const item = value as Partial<HistoryItem> | null;
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    typeof item.text === 'string' &&
+    typeof item.timestamp === 'number' &&
+    typeof item.durationMs === 'number' &&
+    typeof item.inferenceMs === 'number'
+  );
+}
+
+/** Applies only known keys with valid values on top of `base` */
+export function sanitizeSettings(raw: unknown, base: AppSettings): AppSettings {
+  const next = structuredClone(base);
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return next;
+  const patch = raw as Record<string, unknown>;
+
+  const booleans = [
+    'useVad',
+    'removeFillerWords',
+    'preserveClipboard',
+    'autoPaste',
+    'playSounds',
+    'showPillWhenIdle',
+    'launchAtLogin',
+    'streamingPreview',
+    'autoCheckUpdates',
+  ] as const;
+  for (const key of booleans) {
+    const value = patch[key];
+    if (typeof value === 'boolean') next[key] = value;
+  }
+
+  if (typeof patch.shortcut === 'string' && patch.shortcut.trim()) {
+    next.shortcut = patch.shortcut.trim();
+  }
+  if (patch.activationMode === 'toggle' || patch.activationMode === 'hold') {
+    next.activationMode = patch.activationMode;
+  }
+  if (typeof patch.language === 'string' && /^(auto|[a-z]{2,3})$/.test(patch.language)) {
+    next.language = patch.language;
+  }
+  if (typeof patch.microphoneDeviceId === 'string') {
+    next.microphoneDeviceId = patch.microphoneDeviceId;
+  }
+  if (patch.pasteMethod === 'ctrl-v' || patch.pasteMethod === 'shift-insert') {
+    next.pasteMethod = patch.pasteMethod;
+  }
+  if (patch.modelQuality === 'Q8_0' || patch.modelQuality === 'Q4_K_M') {
+    next.modelQuality = patch.modelQuality;
+  }
+  if (typeof patch.idleUnloadSeconds === 'number' && Number.isFinite(patch.idleUnloadSeconds)) {
+    next.idleUnloadSeconds = Math.min(86_400, Math.max(-1, patch.idleUnloadSeconds));
+  }
+  if (typeof patch.updateServerUrl === 'string') {
+    const url = patch.updateServerUrl.trim();
+    if (!url) next.updateServerUrl = DEFAULT_UPDATE_FEED_URL;
+    else if (isSecureUpdateUrl(url)) next.updateServerUrl = url;
+  }
+  if (Array.isArray(patch.customWords)) {
+    next.customWords = sanitizeCustomWords(patch.customWords);
+  }
+  return next;
+}
+
+function sanitizeCustomWords(entries: Array<Partial<CustomWordEntry> | null>): CustomWordEntry[] {
   const result: CustomWordEntry[] = [];
   const seen = new Set<string>();
   for (const item of entries) {

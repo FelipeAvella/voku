@@ -18,7 +18,6 @@ interface HistoryItem {
   id: string;
   timestamp: number;
   text: string;
-  rawText: string;
   durationMs: number;
   inferenceMs: number;
   language?: string;
@@ -53,7 +52,6 @@ type UpdatePhase =
   | 'available'
   | 'downloading'
   | 'verifying'
-  | 'ready-to-install'
   | 'installing'
   | 'error';
 
@@ -105,7 +103,6 @@ interface DictationStatusPayload {
   message: string;
   partialText?: string;
   finalText?: string;
-  elapsedMs?: number;
   inferenceMs?: number;
   shortcutLabel: string;
   error?: string;
@@ -118,11 +115,13 @@ interface PlatformInfo {
   accessibilityTrusted: boolean;
   t3CustomWordsAvailable: boolean;
   shortcutRegistered: boolean;
-  activeShortcut: string;
+  dictationPhase: DictationPhase;
+  damagedSettingsBackup: string | null;
 }
 
 interface CaptureCommand {
   action: 'start' | 'stop' | 'cancel';
+  dictationId: number;
   deviceId?: string;
   playSounds?: boolean;
   streamingPreview?: boolean;
@@ -134,7 +133,7 @@ interface DictadoBridgeApi {
     settings: AppSettings;
     shortcutError?: string;
   }>;
-  importT3Words(): Promise<{ added: number; settings: AppSettings }>;
+  importT3Words(): Promise<{ added: number | null; settings: AppSettings }>;
   getHistory(): Promise<HistoryItem[]>;
   clearHistory(): Promise<HistoryItem[]>;
   copyHistoryItem(text: string): Promise<void>;
@@ -150,8 +149,10 @@ interface DictadoBridgeApi {
   requestAccessibility(): Promise<boolean>;
   toggleDictation(): Promise<void>;
   cancelDictation(): Promise<void>;
-  submitAudio(pcmBuffer: ArrayBuffer, durationMs: number): Promise<void>;
-  submitPreviewAudio(pcmBuffer: ArrayBuffer): Promise<string>;
+  submitAudio(dictationId: number, pcmBuffer: ArrayBuffer, durationMs: number): Promise<void>;
+  submitPreviewAudio(dictationId: number, pcmBuffer: ArrayBuffer): Promise<void>;
+  captureEnded(dictationId: number, error: string | null): Promise<void>;
+  setShortcutCapture(active: boolean): Promise<void>;
   onStatusChanged(listener: (payload: DictationStatusPayload) => void): () => void;
   onCaptureCommand(listener: (cmd: CaptureCommand) => void): () => void;
   onModelStatusChanged(listener: (snapshot: ModelStatusSnapshot) => void): () => void;
