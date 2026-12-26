@@ -12,14 +12,14 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-win:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -29,7 +29,7 @@ jobs:
       - run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: win-artifacts
           path: |
@@ -39,19 +39,39 @@ jobs:
 
   build-mac:
     runs-on: macos-15
+    # Holds the signing identity; restrict it to v* tags and main, with manual approval
+    environment: release
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # After the dependencies and tests, so the identity exists for as short as possible
+      - name: Restore the signing identity
+        env:
+          KEYCHAIN_BASE64: ${{ secrets.VOKU_SIGNING_KEYCHAIN_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.VOKU_SIGNING_KEYCHAIN_PASSWORD }}
+        run: |
+          if [ -z "$KEYCHAIN_BASE64" ] || [ -z "$KEYCHAIN_PASSWORD" ]; then
+            echo "::error::Missing the signing identity secrets of the 'release' environment"
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/voku-signing"
+          printf '%s' "$KEYCHAIN_BASE64" | base64 -D > "$RUNNER_TEMP/voku-signing/voku-signing.keychain-db"
+          printf '%s' "$KEYCHAIN_PASSWORD" > "$RUNNER_TEMP/voku-signing/keychain-password"
       - run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v4
+          VOKU_SIGNING_DIR: ${{ runner.temp }}/voku-signing
+      - name: Remove the signing identity
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/voku-signing"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac-artifacts
           path: |
@@ -62,26 +82,31 @@ jobs:
   publish:
     needs: [build-win, build-mac]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: win-artifacts
           path: release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mac-artifacts
           path: release
+      - name: Check that the tag matches package.json
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - name: Publish GitHub Release with latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_NOTES: ${{ github.event.inputs.notes }}
         run: |
           if [ -n "$INPUT_NOTES" ]; then
-            node scripts/publish-github-release.mjs --repo "${{ github.repository }}" --notes "$INPUT_NOTES"
+            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all --notes "$INPUT_NOTES"
           else
-            node scripts/publish-github-release.mjs --repo "${{ github.repository }}"
+            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all
           fi

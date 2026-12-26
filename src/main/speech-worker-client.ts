@@ -17,6 +17,9 @@ interface PendingCall {
   reject: (reason: Error) => void;
 }
 
+/** The worker was stopped on purpose, so this is not a failure to show */
+export class EngineUnloadedError extends Error {}
+
 /**
  * Manages the isolated speech inference utilityProcess so that when the app is
  * idle, terminating the worker returns 100% of model RAM, GGML buffers, and
@@ -32,6 +35,8 @@ export class SpeechWorkerClient {
   private loadedVadPath: string | null = null;
   private backendDescription = 'En reposo (sin memoria en uso)';
   private loadPromise: Promise<void> | null = null;
+
+  constructor(private readonly onCrash: () => void = () => undefined) {}
 
   isLoaded(): boolean {
     return Boolean(this.worker && this.loaded);
@@ -67,11 +72,12 @@ export class SpeechWorkerClient {
       }
     }
 
-    this.loadPromise = this.doLoad(asrPath, vadPath);
+    const load = this.doLoad(asrPath, vadPath);
+    this.loadPromise = load;
     try {
-      await this.loadPromise;
+      await load;
     } finally {
-      this.loadPromise = null;
+      if (this.loadPromise === load) this.loadPromise = null;
     }
   }
 
@@ -152,10 +158,7 @@ export class SpeechWorkerClient {
     this.loadPromise = null;
     this.backendDescription = 'En reposo (sin memoria en uso)';
 
-    for (const [, p] of this.pending) {
-      p.reject(new Error('Motor descargado por inactividad.'));
-    }
-    this.pending.clear();
+    this.rejectPending(new EngineUnloadedError('Motor descargado por inactividad.'));
 
     if (proc) {
       try {
@@ -163,18 +166,25 @@ export class SpeechWorkerClient {
       } catch {
         // ignore
       }
-      setTimeout(() => {
+      const killTimer = setTimeout(() => {
         try {
           proc.kill();
         } catch {
           // ignore
         }
       }, 250);
+      proc.once('exit', () => clearTimeout(killTimer));
     }
   }
 
   dispose(): void {
     this.unload();
+  }
+
+  private rejectPending(reason: Error): void {
+    const calls = [...this.pending.values()];
+    this.pending.clear();
+    for (const call of calls) call.reject(reason);
   }
 
   private spawnWorker(): void {
@@ -201,17 +211,15 @@ export class SpeechWorkerClient {
     });
 
     child.on('exit', () => {
-      if (this.worker === child) {
-        this.worker = null;
-        this.loaded = false;
-        this.loadedAsrPath = null;
-        this.loadedVadPath = null;
-        this.backendDescription = 'En reposo (sin memoria en uso)';
-      }
-      for (const [, p] of this.pending) {
-        p.reject(new Error('El proceso de voz finalizó inesperadamente.'));
-      }
-      this.pending.clear();
+      // An unloaded worker exits a moment later, when its replacement may already have calls
+      if (this.worker !== child) return;
+      this.worker = null;
+      this.loaded = false;
+      this.loadedAsrPath = null;
+      this.loadedVadPath = null;
+      this.backendDescription = 'En reposo (sin memoria en uso)';
+      this.rejectPending(new Error('El proceso de voz finalizó inesperadamente.'));
+      this.onCrash();
     });
 
     this.worker = child;

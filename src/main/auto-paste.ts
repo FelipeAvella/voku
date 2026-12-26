@@ -171,9 +171,14 @@ export function isAcceleratorStillHeld(accelerator: string): boolean {
   if (process.platform === 'win32') {
     const api = getWin32Api();
     if (!api) return false;
+    const isDown = (vk: number) => (api.GetAsyncKeyState(vk) & 0x8000) !== 0;
     for (const part of parts) {
+      if (['command', 'cmd', 'super', 'meta'].includes(part)) {
+        if (!isDown(VK_LWIN) && !isDown(VK_RWIN)) return false;
+        continue;
+      }
       const vk = mapAcceleratorTokenToWinVk(part);
-      if (vk !== null && (api.GetAsyncKeyState(vk) & 0x8000) === 0) {
+      if (vk !== null && !isDown(vk)) {
         return false;
       }
     }
@@ -224,7 +229,7 @@ export async function pasteTextAtCursor(
 ): Promise<PasteResult> {
   if (!text) return { pasted: false, copiedOnly: false };
 
-  const snapshot = options.preserveClipboard ? await captureClipboard() : null;
+  const snapshot = options.autoPaste && options.preserveClipboard ? await captureClipboard() : null;
   await clipboard.writeText(text);
 
   if (!options.autoPaste) {
@@ -379,15 +384,22 @@ const PRESERVED_CLIPBOARD_TYPES = [
 async function captureClipboard(): Promise<ClipboardSnapshot | null> {
   try {
     const snapshot: ClipboardSnapshot = {};
+    let hadContent = false;
     for (const item of await clipboard.read()) {
+      hadContent ||= item.types.length > 0;
       for (const type of PRESERVED_CLIPBOARD_TYPES) {
         if (snapshot[type] || !item.types.includes(type)) continue;
         // Read eagerly: the payload is gone once the transcript is written
-        const blob = (await item.getType(type)) as Blob;
-        if (blob.size > 0) snapshot[type] = blob;
+        try {
+          const blob = (await item.getType(type)) as Blob;
+          if (blob.size > 0) snapshot[type] = blob;
+        } catch (err) {
+          console.warn(`[AutoPaste] Could not read ${type} from the clipboard:`, err);
+        }
       }
     }
-    return snapshot;
+    // Content we cannot reproduce is not an empty clipboard, so it must not be cleared later
+    return hadContent && Object.keys(snapshot).length === 0 ? null : snapshot;
   } catch (err) {
     // Never block a dictation because the previous clipboard could not be saved
     console.warn('[AutoPaste] Could not snapshot clipboard:', err);

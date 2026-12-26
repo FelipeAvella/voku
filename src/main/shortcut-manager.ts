@@ -14,6 +14,12 @@ export class ShortcutManager {
     if (!cleaned) {
       return { ok: false, error: 'El atajo no puede estar vacío.' };
     }
+    if (wouldHijackTyping(cleaned)) {
+      return {
+        ok: false,
+        error: 'Ese atajo se activaría al escribir. Añade Ctrl, Alt o Cmd, o usa una tecla de función.',
+      };
+    }
 
     try {
       const registered = globalShortcut.register(cleaned, onTrigger);
@@ -69,6 +75,13 @@ export class ShortcutManager {
     this.setCancelActive(false);
     this.unregisterPrimary();
   }
+}
+
+/** A letter, digit or Space alone or with just Shift is ordinary typing */
+export function wouldHijackTyping(accelerator: string): boolean {
+  const parts = accelerator.split('+').map((p) => p.trim().toLowerCase());
+  const key = parts.pop() ?? '';
+  return /^([a-z0-9]|space)$/.test(key) && parts.every((p) => p === 'shift');
 }
 
 export function formatShortcutLabel(

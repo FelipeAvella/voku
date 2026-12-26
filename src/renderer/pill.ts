@@ -11,34 +11,41 @@
   const canvas = document.getElementById('waveCanvas') as HTMLCanvasElement;
   const ctx = canvas.getContext('2d');
 
-  // Audio capture state
-  let audioCtx: AudioContext | null = null;
-  let mediaStream: MediaStream | null = null;
-  let workletNode: AudioWorkletNode | null = null;
-  let analyserNode: AnalyserNode | null = null;
-  let freqData: Uint8Array<ArrayBuffer> | null = null;
-  let sourceNode: MediaStreamAudioSourceNode | null = null;
+  /** The engine only looks at the last 14 s of a preview */
+  const PREVIEW_SECONDS = 14;
+
+  /** Everything one dictation opens, so closing it never touches a newer one */
+  interface CaptureSession {
+    dictationId: number;
+    startMs: number;
+    closed: boolean;
+    /** Microphone open and audio flowing */
+    capturing: boolean;
+    stream: MediaStream | null;
+    audioCtx: AudioContext | null;
+    analyser: AnalyserNode | null;
+    freqData: Uint8Array<ArrayBuffer>;
+    sampleRate: number;
+    chunks: Float32Array[];
+    totalSamples: number;
+    level: number;
+    rollingPeak: number;
+    timerInterval: number | null;
+    previewInterval: number | null;
+    lastPreviewSamples: number;
+    previewBusy: boolean;
+  }
+
+  let session: CaptureSession | null = null;
   let workletBlobUrl: string | null = null;
-
-  let isCapturing = false;
-  let micReady = false;
-  let captureStartMs = 0;
-  let capturedChunks: Float32Array[] = [];
-  let totalCapturedSamples = 0;
-  let currentLevel = 0;
-  let rollingPeak = 0.04;
   let currentPhase: DictationPhase = 'idle';
-
-  let timerInterval: number | null = null;
-  let previewInterval: number | null = null;
-  let lastPreviewSampleCount = 0;
-  let previewBusy = false;
 
   // Waveform animation state (36 bold symmetric voice spectrum bars)
   const bars = new Float32Array(BAR_COUNT);
   const targets = new Float32Array(BAR_COUNT);
   let rafId: number | null = null;
   let wavePhase = 0;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   const WORKLET_CODE = `
     class DictadoCaptureProcessor extends AudioWorkletProcessor {
@@ -74,12 +81,15 @@
     return output;
   }
 
-  function mergeChunks(chunks: Float32Array[], totalLen: number): Float32Array {
-    const out = new Float32Array(totalLen);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.length;
+  /** Joins the last `maxSamples` samples (all of them by default) */
+  function mergeChunks(chunks: Float32Array[], total: number, maxSamples = total): Float32Array {
+    const out = new Float32Array(Math.min(total, maxSamples));
+    let end = out.length;
+    for (let i = chunks.length - 1; i >= 0 && end > 0; i--) {
+      const chunk = chunks[i];
+      const part = chunk.length > end ? chunk.subarray(chunk.length - end) : chunk;
+      end -= part.length;
+      out.set(part, end);
     }
     return out;
   }
@@ -120,23 +130,62 @@
     return `${m}:${s.toString().padStart(2, '0')}`;
   }
 
-  async function startCapture(cmd: CaptureCommand): Promise<void> {
-    await teardownAudio();
+  async function openMicrophone(deviceId: string | undefined): Promise<MediaStream> {
+    const audio: MediaTrackConstraints = {
+      channelCount: 1,
+      echoCancellation: false,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { ...audio, deviceId: deviceId ? { exact: deviceId } : undefined },
+        video: false,
+      });
+    } catch {
+      // The chosen device may be gone: use the system default
+      return await navigator.mediaDevices.getUserMedia({ audio, video: false });
+    }
+  }
 
-    capturedChunks = [];
-    totalCapturedSamples = 0;
-    lastPreviewSampleCount = 0;
-    previewBusy = false;
-    currentLevel = 0;
-    rollingPeak = 0.04;
-    micReady = false;
+  /** At 16 kHz the browser resamples with proper filtering */
+  function createCaptureContext(): AudioContext {
+    try {
+      return new AudioContext({ sampleRate: TARGET_SAMPLE_RATE });
+    } catch {
+      return new AudioContext();
+    }
+  }
+
+  async function startCapture(cmd: CaptureCommand): Promise<void> {
+    closeSession(session);
+
+    const s: CaptureSession = {
+      dictationId: cmd.dictationId,
+      startMs: performance.now(),
+      closed: false,
+      capturing: false,
+      stream: null,
+      audioCtx: null,
+      analyser: null,
+      freqData: new Uint8Array(0),
+      sampleRate: TARGET_SAMPLE_RATE,
+      chunks: [],
+      totalSamples: 0,
+      level: 0,
+      rollingPeak: 0.04,
+      timerInterval: null,
+      previewInterval: null,
+      lastPreviewSamples: 0,
+      previewBusy: false,
+    };
+    session = s;
     previewTextEl.textContent = '';
 
     // Show immediate active wave & timer right away even before getUserMedia resolves
-    captureStartMs = performance.now();
     timerLabelEl.textContent = '0:00';
-    timerInterval = window.setInterval(() => {
-      timerLabelEl.textContent = formatElapsed(performance.now() - captureStartMs);
+    s.timerInterval = window.setInterval(() => {
+      timerLabelEl.textContent = formatElapsed(performance.now() - s.startMs);
     }, 250);
 
     if (cmd.playSounds) {
@@ -145,60 +194,51 @@
 
     startAnimation();
 
-    const constraints: MediaStreamConstraints = {
-      audio: {
-        deviceId: cmd.deviceId ? { exact: cmd.deviceId } : undefined,
-        channelCount: 1,
-        echoCancellation: false,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: false,
-    };
-
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-    } catch {
-      mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: false,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
+      await openCapture(s, cmd);
+    } catch (err) {
+      if (s.closed) return;
+      closeSession(s);
+      await window.dictadoApi.captureEnded(
+        s.dictationId,
+        err instanceof Error ? err.message : String(err),
+      );
     }
+  }
 
-    // If user cancelled/stopped while getUserMedia was opening, clean up immediately
-    if (currentPhase !== 'recording') {
-      await teardownAudio();
+  async function openCapture(s: CaptureSession, cmd: CaptureCommand): Promise<void> {
+    s.stream = await openMicrophone(cmd.deviceId);
+    // Stopped or cancelled while the microphone was opening
+    if (s.closed) {
+      releaseAudio(s);
       return;
     }
 
-    audioCtx = new AudioContext();
+    const audioCtx = createCaptureContext();
+    s.audioCtx = audioCtx;
+    s.sampleRate = audioCtx.sampleRate;
     if (!workletBlobUrl) {
       const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
       workletBlobUrl = URL.createObjectURL(blob);
     }
-
     await audioCtx.audioWorklet.addModule(workletBlobUrl);
-    sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+    if (s.closed) return;
+
+    const sourceNode = audioCtx.createMediaStreamSource(s.stream);
 
     // Real-time FFT analyser for rich, expressive voice-band spectrum bars
-    analyserNode = audioCtx.createAnalyser();
-    analyserNode.fftSize = 256;
-    analyserNode.smoothingTimeConstant = 0.62;
-    analyserNode.minDecibels = -82;
-    analyserNode.maxDecibels = -18;
-    freqData = new Uint8Array(analyserNode.frequencyBinCount);
-    sourceNode.connect(analyserNode);
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = s.sampleRate > 24000 ? 256 : 128;
+    analyser.smoothingTimeConstant = 0.62;
+    analyser.minDecibels = -82;
+    analyser.maxDecibels = -18;
+    s.freqData = new Uint8Array(analyser.frequencyBinCount);
+    s.analyser = analyser;
+    sourceNode.connect(analyser);
 
-    workletNode = new AudioWorkletNode(audioCtx, 'dictado-capture-processor');
-    const nativeRate = audioCtx.sampleRate;
-
+    const workletNode = new AudioWorkletNode(audioCtx, 'dictado-capture-processor');
     workletNode.port.onmessage = (event: MessageEvent<Float32Array>) => {
-      if (!isCapturing) return;
+      if (s.closed) return;
       const raw = event.data;
 
       // Adaptive normalized RMS so normal speaking volume fills the big waveform vividly
@@ -207,13 +247,15 @@
         sumSq += raw[i] * raw[i];
       }
       const rms = Math.sqrt(sumSq / Math.max(1, raw.length / 2));
-      rollingPeak = Math.max(0.03, rollingPeak * 0.992, rms);
-      const normalized = Math.min(1, Math.pow(rms / rollingPeak, 0.72) * 1.05);
-      currentLevel = currentLevel * 0.42 + normalized * 0.58;
+      // Same speed at any sample rate: the factors were tuned for 128 samples at 48 kHz
+      const steps = (raw.length / s.sampleRate) * (48000 / 128);
+      s.rollingPeak = Math.max(0.03, s.rollingPeak * Math.pow(0.992, steps), rms);
+      const normalized = Math.min(1, Math.pow(rms / s.rollingPeak, 0.72) * 1.05);
+      const keep = Math.pow(0.42, steps);
+      s.level = s.level * keep + normalized * (1 - keep);
 
-      const resampled = resampleLinear(raw, nativeRate, TARGET_SAMPLE_RATE);
-      capturedChunks.push(resampled);
-      totalCapturedSamples += resampled.length;
+      s.chunks.push(raw);
+      s.totalSamples += raw.length;
     };
 
     sourceNode.connect(workletNode);
@@ -222,111 +264,81 @@
     workletNode.connect(zeroGain);
     zeroGain.connect(audioCtx.destination);
 
-    isCapturing = true;
-    micReady = true;
+    s.stream.getAudioTracks()[0]?.addEventListener('ended', () => {
+      if (!s.closed) void window.dictadoApi.captureEnded(s.dictationId, null);
+    });
+
+    s.capturing = true;
 
     if (cmd.streamingPreview) {
-      previewInterval = window.setInterval(() => {
-        void maybeSendPreview();
+      s.previewInterval = window.setInterval(() => {
+        void maybeSendPreview(s);
       }, 1500);
     }
   }
 
-  async function maybeSendPreview(): Promise<void> {
-    if (!isCapturing || previewBusy) return;
-    const minDeltaSamples = TARGET_SAMPLE_RATE * 0.85;
-    if (totalCapturedSamples - lastPreviewSampleCount < minDeltaSamples) return;
+  async function maybeSendPreview(s: CaptureSession): Promise<void> {
+    if (s.closed || s.previewBusy) return;
+    if (s.totalSamples - s.lastPreviewSamples < s.sampleRate * 0.85) return;
 
-    previewBusy = true;
-    lastPreviewSampleCount = totalCapturedSamples;
+    s.previewBusy = true;
+    s.lastPreviewSamples = s.totalSamples;
     try {
-      const merged = mergeChunks(capturedChunks, totalCapturedSamples);
-      const copy = merged.slice();
-      await window.dictadoApi.submitPreviewAudio(copy.buffer);
+      const tail = mergeChunks(s.chunks, s.totalSamples, s.sampleRate * PREVIEW_SECONDS);
+      const pcm = resampleLinear(tail, s.sampleRate, TARGET_SAMPLE_RATE);
+      await window.dictadoApi.submitPreviewAudio(s.dictationId, pcm.buffer as ArrayBuffer);
     } catch {
       // ignore transient preview error
     } finally {
-      previewBusy = false;
+      s.previewBusy = false;
     }
   }
 
-  async function stopCapture(playStopSound: boolean): Promise<void> {
-    if (!isCapturing) {
-      await teardownAudio();
-      await window.dictadoApi.submitAudio(new Float32Array(0).buffer, 0);
+  async function stopCapture(cmd: CaptureCommand): Promise<void> {
+    const s = session;
+    closeSession(s);
+    if (!s?.capturing || s.dictationId !== cmd.dictationId) {
+      await window.dictadoApi.submitAudio(cmd.dictationId, new ArrayBuffer(0), 0);
       return;
     }
-    isCapturing = false;
-    micReady = false;
-    const durationMs = performance.now() - captureStartMs;
 
-    const merged = mergeChunks(capturedChunks, totalCapturedSamples);
-    capturedChunks = [];
-    totalCapturedSamples = 0;
-
-    await teardownAudio();
-
-    if (playStopSound) {
+    if (cmd.playSounds) {
       playChime('stop');
     }
 
-    await window.dictadoApi.submitAudio(merged.buffer as ArrayBuffer, durationMs);
+    const pcm = resampleLinear(
+      mergeChunks(s.chunks, s.totalSamples),
+      s.sampleRate,
+      TARGET_SAMPLE_RATE,
+    );
+    await window.dictadoApi.submitAudio(
+      s.dictationId,
+      pcm.buffer as ArrayBuffer,
+      performance.now() - s.startMs,
+    );
   }
 
-  async function cancelCapture(): Promise<void> {
-    isCapturing = false;
-    micReady = false;
-    capturedChunks = [];
-    totalCapturedSamples = 0;
+  function cancelCapture(): void {
+    closeSession(session);
     previewTextEl.textContent = '';
     timerLabelEl.textContent = '';
-    await teardownAudio();
   }
 
-  async function teardownAudio(): Promise<void> {
-    if (timerInterval !== null) {
-      clearInterval(timerInterval);
-      timerInterval = null;
-    }
-    if (previewInterval !== null) {
-      clearInterval(previewInterval);
-      previewInterval = null;
-    }
-    try {
-      workletNode?.disconnect();
-    } catch {
-      // ignore
-    }
-    try {
-      analyserNode?.disconnect();
-    } catch {
-      // ignore
-    }
-    try {
-      sourceNode?.disconnect();
-    } catch {
-      // ignore
-    }
-    workletNode = null;
-    analyserNode = null;
-    freqData = null;
-    sourceNode = null;
+  function closeSession(s: CaptureSession | null): void {
+    if (!s || s.closed) return;
+    s.closed = true;
+    if (s.timerInterval !== null) clearInterval(s.timerInterval);
+    if (s.previewInterval !== null) clearInterval(s.previewInterval);
+    releaseAudio(s);
+    if (session === s) session = null;
+  }
 
-    if (mediaStream) {
-      for (const track of mediaStream.getTracks()) {
-        track.stop();
-      }
-      mediaStream = null;
-    }
-
-    if (audioCtx) {
-      try {
-        await audioCtx.close();
-      } catch {
-        // ignore
-      }
-      audioCtx = null;
-    }
+  function releaseAudio(s: CaptureSession): void {
+    for (const track of s.stream?.getTracks() ?? []) track.stop();
+    void s.audioCtx?.close().catch(() => undefined);
+    s.stream = null;
+    s.audioCtx = null;
+    s.analyser = null;
   }
 
   function startAnimation(): void {
@@ -337,13 +349,14 @@
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      wavePhase += 0.12;
+      if (!reducedMotion.matches) wavePhase += 0.12;
+      const s = session;
       const barWidth = 10;
       const gap = (w - BAR_COUNT * barWidth) / (BAR_COUNT - 1);
       const center = (BAR_COUNT - 1) / 2;
 
-      if (currentPhase === 'recording' && micReady && analyserNode && freqData) {
-        analyserNode.getByteFrequencyData(freqData);
+      if (currentPhase === 'recording' && s?.analyser) {
+        s.analyser.getByteFrequencyData(s.freqData);
       }
 
       // Vertical Voku brand gradient: Ice Cyan tips -> Acoustic Jade core -> Deep Jade base
@@ -357,19 +370,20 @@
         const envelope = 0.36 + 0.64 * Math.cos(distNorm * Math.PI * 0.46);
 
         if (currentPhase === 'recording') {
-          if (micReady && freqData) {
-            // Map human voice bins (bins 2..36 ≈ 300Hz..6kHz) symmetrically from center outward
+          if (s?.analyser) {
+            // Map the human voice band (375 Hz..6 kHz) symmetrically from center outward
+            const hz = (2 + Math.floor(distNorm * 30)) * 187.5;
             const binIdx = Math.min(
-              freqData.length - 1,
-              2 + Math.floor(distNorm * 30),
+              s.freqData.length - 1,
+              Math.round(hz / (s.sampleRate / s.analyser.fftSize)),
             );
-            const spec = Math.pow(freqData[binIdx] / 255, 0.8);
+            const spec = Math.pow(s.freqData[binIdx] / 255, 0.8);
             const organic =
               0.76 +
               0.24 *
                 Math.sin(wavePhase * 1.45 + i * 0.52) *
                 Math.cos(wavePhase * 0.72 - i * 0.28);
-            const combined = Math.max(spec * 1.25, currentLevel * 0.98) * organic;
+            const combined = Math.max(spec * 1.25, s.level * 0.98) * organic;
             targets[i] = Math.min(1, Math.max(0.18, combined * envelope));
           } else {
             // Bold, unmistakable breathing wave from the very first frame on hotkey press
@@ -482,18 +496,13 @@
 
   window.dictadoApi.onCaptureCommand((cmd) => {
     if (cmd.action === 'start') {
-      void startCapture(cmd).catch((err) => {
-        statusLabelEl.textContent = 'No se pudo abrir el micrófono';
-        previewTextEl.textContent = err instanceof Error ? err.message : String(err);
-        pillEl.dataset.phase = 'error';
-      });
+      void startCapture(cmd);
     } else if (cmd.action === 'stop') {
-      void stopCapture(Boolean(cmd.playSounds));
+      void stopCapture(cmd);
     } else if (cmd.action === 'cancel') {
-      void cancelCapture();
+      cancelCapture();
     }
   });
 
-  // Expose a clean visual test hook ONLY if needed by headless UI checks
   startAnimation();
 })();

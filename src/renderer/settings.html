@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
     />
     <title>Voku</title>
     <link rel="stylesheet" href="./styles.css" />
@@ -66,6 +66,10 @@
       </aside>
 
       <main class="main-pane">
+        <div id="saveErrorBanner" class="banner is-error is-hidden" role="alert">
+          <span id="saveErrorText"></span>
+        </div>
+
         <!-- Tab 1: Estado y prueba -->
         <section id="tab-status" class="panel is-active">
           <h2 class="panel-heading">Estado y prueba</h2>
@@ -100,6 +104,19 @@
             </button>
           </div>
 
+          <div id="shortcutInactiveBanner" class="banner is-warn is-hidden">
+            <span>
+              Tu atajo no está activo: otra aplicación lo está usando. Ciérrala y reintenta, o elige otro atajo.
+            </span>
+            <button id="retryShortcutBtn" class="btn btn-sm" type="button">
+              Reintentar
+            </button>
+          </div>
+
+          <div id="damagedSettingsBanner" class="banner is-warn is-hidden">
+            <span id="damagedSettingsText"></span>
+          </div>
+
           <div class="setting-row">
             <div class="setting-copy">
               <div class="setting-title">Atajo activo</div>
@@ -127,25 +144,25 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Iniciar al abrir sesión</div>
+              <div class="setting-title" id="statusLaunchAtLoginToggleTitle">Iniciar al abrir sesión</div>
               <div class="setting-hint" id="statusLaunchAtLoginHint">
                 Arranca automáticamente en segundo plano al encender el equipo.
               </div>
             </div>
             <label class="switch">
-              <input id="statusLaunchAtLoginToggle" type="checkbox" />
+              <input id="statusLaunchAtLoginToggle" aria-labelledby="statusLaunchAtLoginToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Liberar memoria en reposo</div>
+              <div class="setting-title" id="statusIdleUnloadSelectTitle">Liberar memoria en reposo</div>
               <div class="setting-hint">
                 Descarga el modelo y la GPU automáticamente cuando no dictas para consumir lo mínimo.
               </div>
             </div>
-            <select id="statusIdleUnloadSelect" class="control-select">
+            <select id="statusIdleUnloadSelect" aria-labelledby="statusIdleUnloadSelectTitle" class="control-select">
               <option value="0">Al terminar cada dictado (mínimo consumo)</option>
               <option value="30">Tras 30 segundos en reposo</option>
               <option value="60">Tras 1 minuto en reposo (recomendado)</option>
@@ -161,6 +178,7 @@
                 Probar micrófono
               </button>
             </div>
+            <div id="micTestFeedback" class="feedback-msg is-error is-hidden" role="status"></div>
             <div class="meter-track">
               <div id="micMeterFill" class="meter-fill"></div>
             </div>
@@ -169,7 +187,7 @@
           <div class="setting-row is-stacked" style="border-bottom: none;">
             <div class="row-header">
               <div class="setting-copy">
-                <div class="setting-title">Prueba rápida</div>
+                <div class="setting-title" id="testTextareaTitle">Prueba rápida</div>
                 <div class="setting-hint">
                   Haz clic en el cuadro de abajo y pulsa tu atajo (o el botón) para verificar transcripción y pegado.
                 </div>
@@ -179,7 +197,7 @@
               </button>
             </div>
             <textarea
-              id="testTextarea"
+              id="testTextarea" aria-labelledby="testTextareaTitle"
               class="control-textarea"
               placeholder="Haz clic aquí y pulsa tu atajo para dictar una frase de prueba…"
             ></textarea>
@@ -209,17 +227,17 @@
             </div>
 
             <div class="preset-row" id="presetRow"></div>
-            <div id="shortcutFeedback" class="feedback-msg"></div>
+            <div id="shortcutFeedback" role="status" class="feedback-msg"></div>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Modo de activación</div>
+              <div class="setting-title" id="activationModeSelectTitle">Modo de activación</div>
               <div class="setting-hint">
                 Un toque es más cómodo para frases largas; mantener presionado funciona tipo walkie-talkie.
               </div>
             </div>
-            <select id="activationModeSelect" class="control-select">
+            <select id="activationModeSelect" aria-labelledby="activationModeSelectTitle" class="control-select">
               <option value="toggle">Un toque inicia / otro detiene</option>
               <option value="hold">Mantener presionado al hablar</option>
             </select>
@@ -227,12 +245,12 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Idioma</div>
+              <div class="setting-title" id="languageSelectTitle">Idioma</div>
               <div class="setting-hint">
                 Parakeet Ultra detecta español, inglés y 23 idiomas automáticamente.
               </div>
             </div>
-            <select id="languageSelect" class="control-select">
+            <select id="languageSelect" aria-labelledby="languageSelectTitle" class="control-select">
               <option value="auto">Automático (Español / English / …)</option>
               <option value="es">Español</option>
               <option value="en">English</option>
@@ -245,38 +263,38 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Pegar automáticamente donde esté el cursor</div>
+              <div class="setting-title" id="autoPasteToggleTitle">Pegar automáticamente donde esté el cursor</div>
               <div class="setting-hint">
                 Si lo desactivas, solo copia el resultado al portapapeles.
               </div>
             </div>
             <label class="switch">
-              <input id="autoPasteToggle" type="checkbox" />
+              <input id="autoPasteToggle" aria-labelledby="autoPasteToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Preservar portapapeles anterior</div>
+              <div class="setting-title" id="preserveClipboardToggleTitle">Preservar portapapeles anterior</div>
               <div class="setting-hint">
                 Restaura lo que tenías copiado instantes después de pegar el dictado.
               </div>
             </div>
             <label class="switch">
-              <input id="preserveClipboardToggle" type="checkbox" />
+              <input id="preserveClipboardToggle" aria-labelledby="preserveClipboardToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div id="pasteMethodRow" class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Método de pegado en Windows</div>
+              <div class="setting-title" id="pasteMethodSelectTitle">Método de pegado en Windows</div>
               <div class="setting-hint">
                 Ctrl + V funciona en casi todas las apps; Shift + Insert sirve en terminales clásicas.
               </div>
             </div>
-            <select id="pasteMethodSelect" class="control-select">
+            <select id="pasteMethodSelect" aria-labelledby="pasteMethodSelectTitle" class="control-select">
               <option value="ctrl-v">Ctrl + V (estándar)</option>
               <option value="shift-insert">Shift + Insert</option>
             </select>
@@ -284,52 +302,52 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Filtrado de silencios (Silero VAD)</div>
+              <div class="setting-title" id="useVadToggleTitle">Filtrado de silencios (Silero VAD)</div>
               <div class="setting-hint">
                 Recorta pausas largas y evita texto fantasma cuando hay ruido de fondo.
               </div>
             </div>
             <label class="switch">
-              <input id="useVadToggle" type="checkbox" />
+              <input id="useVadToggle" aria-labelledby="useVadToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Vista previa en vivo en la píldora</div>
+              <div class="setting-title" id="streamingPreviewToggleTitle">Vista previa en vivo en la píldora</div>
               <div class="setting-hint">
                 Muestra texto parcial mientras hablas antes de finalizar y pegar.
               </div>
             </div>
             <label class="switch">
-              <input id="streamingPreviewToggle" type="checkbox" />
+              <input id="streamingPreviewToggle" aria-labelledby="streamingPreviewToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Sonidos sutiles al iniciar y terminar</div>
+              <div class="setting-title" id="playSoundsToggleTitle">Sonidos sutiles al iniciar y terminar</div>
               <div class="setting-hint">
                 Confirmación auditiva corta para no tener que mirar la pantalla.
               </div>
             </div>
             <label class="switch">
-              <input id="playSoundsToggle" type="checkbox" />
+              <input id="playSoundsToggle" aria-labelledby="playSoundsToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Iniciar al abrir sesión</div>
+              <div class="setting-title" id="launchAtLoginToggleTitle">Iniciar al abrir sesión</div>
               <div class="setting-hint" id="launchAtLoginHint">
                 Arranca minimizado en la bandeja / barra de menú al iniciar el sistema.
               </div>
             </div>
             <label class="switch">
-              <input id="launchAtLoginToggle" type="checkbox" />
+              <input id="launchAtLoginToggle" aria-labelledby="launchAtLoginToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
@@ -339,18 +357,18 @@
         <section id="tab-dictionary" class="panel">
           <h2 class="panel-heading">Diccionario y limpieza</h2>
           <p class="panel-lead">
-            Envia términos técnicos directamente al vocabulario de Parakeet Ultra y corrige alias frecuentes.
+            Envía términos técnicos directamente al vocabulario de Parakeet Ultra y corrige alias frecuentes.
           </p>
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Quitar muletillas vocales</div>
+              <div class="setting-title" id="removeFillersToggleTitle">Quitar muletillas vocales</div>
               <div class="setting-hint">
                 Elimina vacilaciones aisladas como "eh", "mmm", "uh" sin alterar palabras reales.
               </div>
             </div>
             <label class="switch">
-              <input id="removeFillersToggle" type="checkbox" />
+              <input id="removeFillersToggle" aria-labelledby="removeFillersToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
@@ -371,6 +389,7 @@
             <form id="wordForm" class="word-form">
               <input
                 id="wordTermInput"
+                aria-label="Término correcto"
                 class="control-input"
                 type="text"
                 placeholder="Término correcto (ej. T3 Code)"
@@ -378,6 +397,7 @@
               />
               <input
                 id="wordAliasesInput"
+                aria-label="Alias separados por coma"
                 class="control-input"
                 type="text"
                 placeholder="Alias opcionales separados por coma"
@@ -385,7 +405,7 @@
               <button class="btn btn-primary" type="submit">Agregar</button>
             </form>
 
-            <div id="dictFeedback" class="feedback-msg"></div>
+            <div id="dictFeedback" role="status" class="feedback-msg"></div>
             <div id="wordList" class="word-list"></div>
           </div>
         </section>
@@ -399,7 +419,7 @@
             </button>
           </div>
           <p class="panel-lead">
-            Últimos dictados guardados localmente para volver a copiarlos en un clic.
+            Últimos 100 dictados, guardados solo en este equipo para volver a copiarlos en un clic.
           </p>
           <div id="historyList" class="history-list"></div>
         </section>
@@ -428,12 +448,12 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Descarga automática en reposo</div>
+              <div class="setting-title" id="modelIdleUnloadSelectTitle">Descarga automática en reposo</div>
               <div class="setting-hint">
                 El modelo se carga en paralelo mientras hablas y libera el 100 % de RAM y VRAM al reposar.
               </div>
             </div>
-            <select id="modelIdleUnloadSelect" class="control-select">
+            <select id="modelIdleUnloadSelect" aria-labelledby="modelIdleUnloadSelectTitle" class="control-select">
               <option value="0">Al terminar cada dictado (mínimo consumo)</option>
               <option value="30">Tras 30 segundos en reposo</option>
               <option value="60">Tras 1 minuto en reposo (recomendado)</option>
@@ -444,14 +464,14 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Cuantización de Parakeet Ultra</div>
+              <div class="setting-title" id="modelQualitySelectTitle">Cuantización de Parakeet Ultra</div>
               <div class="setting-hint">
-                Q8_0 (706 MB) es exactamente el mismo modelo de T3 Code; Q4_K_M (486 MB) ahorra RAM y disco.
+                Q8_0 (706 MB) es exactamente el mismo modelo de T3 Code; Q4_K_M (464 MB) ahorra RAM y disco.
               </div>
             </div>
-            <select id="modelQualitySelect" class="control-select">
+            <select id="modelQualitySelect" aria-labelledby="modelQualitySelectTitle" class="control-select">
               <option value="Q8_0">Q8_0 — Máxima fidelidad (706 MB)</option>
-              <option value="Q4_K_M">Q4_K_M — Más liviano (486 MB)</option>
+              <option value="Q4_K_M">Q4_K_M — Más liviano (464 MB)</option>
             </select>
           </div>
 
@@ -482,7 +502,7 @@
                 Descargar modelos faltantes
               </button>
             </div>
-            <div id="downloadProgressWrap" class="progress-bar" style="display: none;">
+            <div id="downloadProgressWrap" class="progress-bar" role="progressbar" aria-label="Descarga del modelo" aria-valuemin="0" aria-valuemax="100" style="display: none;">
               <div id="downloadProgressFill" class="progress-fill"></div>
             </div>
           </div>
@@ -514,7 +534,7 @@
           <div class="setting-row">
             <div class="setting-copy">
               <div class="setting-title" id="updateCurrentVersion">Versión instalada</div>
-              <div class="setting-hint" id="updateStatusText">Sin comprobar todavía.</div>
+              <div class="setting-hint" id="updateStatusText" role="status">Sin comprobar todavía.</div>
             </div>
             <div class="inline-actions">
               <button id="checkUpdatesBtn" class="btn btn-sm" type="button">
@@ -528,7 +548,7 @@
 
           <div id="updateProgressRow" class="setting-row is-stacked" style="display: none;">
             <div id="updateProgressLabel" class="setting-hint"></div>
-            <div class="progress-bar">
+            <div id="updateProgressBar" class="progress-bar" role="progressbar" aria-label="Descarga de la actualización" aria-valuemin="0" aria-valuemax="100">
               <div id="updateProgressFill" class="progress-fill"></div>
             </div>
           </div>
@@ -540,27 +560,27 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <div class="setting-title">Buscar automáticamente al abrir</div>
+              <div class="setting-title" id="autoCheckUpdatesToggleTitle">Buscar automáticamente al abrir</div>
               <div class="setting-hint">
                 Hace una sola consulta ligera al iniciar sesión sin mantener procesos en segundo plano.
               </div>
             </div>
             <label class="switch">
-              <input id="autoCheckUpdatesToggle" type="checkbox" />
+              <input id="autoCheckUpdatesToggle" aria-labelledby="autoCheckUpdatesToggleTitle" type="checkbox" />
               <span class="switch-track"></span>
             </label>
           </div>
 
           <div class="setting-row is-stacked" style="border-bottom: none;">
             <div class="setting-copy">
-              <div class="setting-title">Origen de actualizaciones</div>
+              <div class="setting-title" id="updateServerInputTitle">Origen de actualizaciones</div>
               <div class="setting-hint">
                 Apunta por defecto a GitHub Releases por HTTPS (sin cuentas ni límites de API).
               </div>
             </div>
             <div class="inline-actions">
               <input
-                id="updateServerInput"
+                id="updateServerInput" aria-labelledby="updateServerInputTitle"
                 class="control-input"
                 type="url"
                 style="flex: 1;"
@@ -570,7 +590,7 @@
                 Guardar
               </button>
             </div>
-            <div id="updateServerFeedback" class="feedback-msg"></div>
+            <div id="updateServerFeedback" role="status" class="feedback-msg"></div>
           </div>
         </section>
       </main>

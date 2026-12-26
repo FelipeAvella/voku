@@ -4,6 +4,7 @@ import {
   clipboard,
   ipcMain,
   Menu,
+  nativeTheme,
   net,
   screen,
   session,
@@ -14,7 +15,6 @@ import {
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   AppSettings,
@@ -35,16 +35,21 @@ import { DownloadProgress, ModelManager } from './model-manager';
 import { postProcessTranscript } from './post-processor';
 import { SettingsStore } from './settings-store';
 import { formatShortcutLabel, ShortcutManager } from './shortcut-manager';
-import { SpeechWorkerClient } from './speech-worker-client';
+import { EngineUnloadedError, SpeechWorkerClient } from './speech-worker-client';
 import { createTrayIcon, TrayVisualState } from './tray-icon';
 import {
   AppUpdater,
   cleanupStaleUpdateFiles,
   maybeHandlePortableUpdateSwap,
+  resolveRunningMacAppBundle,
 } from './updater';
 
 // Handle Windows portable self-update swap before acquiring single-instance lock
 const isPortableSwapHelper = maybeHandlePortableUpdateSwap();
+
+// Development keeps its own settings, so it neither edits nor blocks the installed app
+const installedUserDataDir = path.join(app.getPath('appData'), 'Voku');
+if (!app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Voku Dev'));
 
 // Enforce single instance so global shortcuts never fight across duplicates
 const gotLock = isPortableSwapHelper ? false : app.requestSingleInstanceLock();
@@ -87,6 +92,23 @@ let idleUnloadTimer: NodeJS.Timeout | null = null;
 let holdReleasePoller: NodeJS.Timeout | null = null;
 let activeLoadPromise: Promise<boolean> | null = null;
 let lastHotkeyAt = 0;
+
+/** Identifies the current dictation; cancelling or failing moves on, orphaning late results */
+let dictationId = 0;
+let startingDictation = false;
+let submitTimer: NodeJS.Timeout | null = null;
+const SUBMIT_TIMEOUT_MS = 10_000;
+/** The chosen model changed mid-dictation: swap it once the dictation ends */
+let engineResetPending = false;
+let shortcutSuspended = false;
+
+function isDictationActive(): boolean {
+  return (
+    currentPhase === 'recording' ||
+    currentPhase === 'transcribing' ||
+    currentPhase === 'loading-model'
+  );
+}
 
 function getPreloadPath(): string {
   return path.join(__dirname, '..', 'preload', 'preload.js');
@@ -234,7 +256,9 @@ function cancelIdleUnload(): void {
 
 function enterDeepIdle(): void {
   cancelIdleUnload();
-  if (currentPhase === 'recording' || currentPhase === 'transcribing') {
+  if (startingDictation || isDictationActive()) return;
+  if (engineLoading) {
+    scheduleIdleUnload();
     return;
   }
   // Unload the heavy speech worker (100% of model RAM + GPU VRAM freed),
@@ -247,8 +271,18 @@ function enterDeepIdle(): void {
   broadcastModelStatus();
 }
 
+/** Next load uses the model chosen in Settings; never interrupts a dictation */
+function resetEngine(): void {
+  engineResetPending = startingDictation || isDictationActive();
+  if (engineResetPending) return;
+  engine.unload();
+  broadcastModelStatus();
+}
+
+/** Every dictation ends here, whatever its outcome */
 function scheduleIdleUnload(): void {
   cancelIdleUnload();
+  if (engineResetPending) resetEngine();
   const seconds = store.getSettings().idleUnloadSeconds;
   // Negative value means keep loaded permanently
   if (seconds < 0) return;
@@ -273,7 +307,7 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
   if (activeLoadPromise) return activeLoadPromise;
 
   const settings = store.getSettings();
-  let resolved = modelManager.resolveModels(settings.modelQuality);
+  let resolved = modelManager.resolveForLoading(settings.modelQuality);
 
   if (resolved.asr.source === 'missing') {
     if (!autoDownloadIfMissing) {
@@ -284,7 +318,7 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
     }
     const ok = await runModelsDownload();
     if (!ok) return false;
-    resolved = modelManager.resolveModels(settings.modelQuality);
+    resolved = modelManager.resolveForLoading(settings.modelQuality);
   }
 
   const asrPath = resolved.asr.path;
@@ -312,7 +346,9 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
       return true;
     } catch (err) {
       engineLoading = false;
-      engineError = err instanceof Error ? err.message : String(err);
+      if (!(err instanceof EngineUnloadedError)) {
+        engineError = err instanceof Error ? err.message : String(err);
+      }
       broadcastModelStatus();
       return false;
     } finally {
@@ -365,6 +401,8 @@ async function downloadMissingModels(): Promise<boolean> {
       },
     );
     ok = true;
+    // It may be running the other quality, used while this one was downloading
+    if (engine.isLoaded()) resetEngine();
   } catch (err) {
     const cancelled = err instanceof Error && err.name === 'AbortError';
     if (!cancelled) {
@@ -447,10 +485,18 @@ async function ensurePillWindowReady(): Promise<void> {
       pillWindow = null;
       pillReadyPromise = null;
     }
+    if (!isQuitting && isDictationActive()) {
+      failDictation('La grabación se interrumpió', 'Vuelve a dictar.');
+    }
+  });
+  // Without its renderer the window is useless; the next dictation creates a new one
+  win.webContents.on('render-process-gone', () => {
+    if (!win.isDestroyed()) win.destroy();
   });
 
   pillReadyPromise = new Promise<void>((resolve) => {
     win.webContents.once('did-finish-load', () => resolve());
+    win.once('closed', () => resolve());
   });
 
   void win.loadFile(getRendererFile('pill.html'));
@@ -474,11 +520,20 @@ function destroyPillWindow(): void {
 }
 
 async function startDictation(): Promise<void> {
-  if (currentPhase === 'recording' || currentPhase === 'transcribing') return;
+  if (startingDictation || isDictationActive()) return;
+  startingDictation = true;
+  try {
+    await beginDictation(++dictationId);
+  } finally {
+    startingDictation = false;
+  }
+}
+
+async function beginDictation(id: number): Promise<void> {
   cancelIdleUnload();
 
   const settings = store.getSettings();
-  const resolved = modelManager.resolveModels(settings.modelQuality);
+  const resolved = modelManager.resolveForLoading(settings.modelQuality);
   if (resolved.asr.source === 'missing') {
     showSettingsWindow('models');
     await ensurePillWindowReady();
@@ -511,6 +566,8 @@ async function startDictation(): Promise<void> {
   }
 
   const hasMic = await ensureMicPermissionOnMac();
+  // Cancelled or stopped while macOS was asking for permission
+  if (id !== dictationId || (pillWasReady && currentPhase !== 'recording')) return;
   if (!hasMic) {
     await ensurePillWindowReady();
     showPill();
@@ -526,6 +583,7 @@ async function startDictation(): Promise<void> {
 
   if (!pillWasReady) {
     await ensurePillWindowReady();
+    if (id !== dictationId) return;
     showPill();
     broadcastStatus(
       'recording',
@@ -534,12 +592,11 @@ async function startDictation(): Promise<void> {
     );
   }
 
-  shortcuts.setCancelActive(true, () => {
-    void cancelDictation();
-  });
+  shortcuts.setCancelActive(true, cancelDictation);
 
   safeSend(pillWindow, IPC_CHANNELS.COMMAND_CAPTURE, {
     action: 'start',
+    dictationId: id,
     deviceId: settings.microphoneDeviceId,
     playSounds: settings.playSounds,
     streamingPreview: settings.streamingPreview,
@@ -568,6 +625,10 @@ function stopDictation(): void {
   if (currentPhase !== 'recording') return;
   stopHoldPoller();
   shortcuts.setCancelActive(false);
+  if (!pillWindow || pillWindow.isDestroyed()) {
+    failDictation('La grabación se interrumpió', 'Vuelve a dictar.');
+    return;
+  }
   // Immediately abort any in-flight warmup/preview so GPU is free before SUBMIT_AUDIO arrives
   engine.cancelPreview();
   broadcastStatus(
@@ -576,16 +637,42 @@ function stopDictation(): void {
   );
   safeSend(pillWindow, IPC_CHANNELS.COMMAND_CAPTURE, {
     action: 'stop',
+    dictationId,
     playSounds: store.getSettings().playSounds,
   });
+  clearSubmitTimer();
+  submitTimer = setTimeout(() => {
+    failDictation('No se recibió el audio', 'Vuelve a dictar.');
+  }, SUBMIT_TIMEOUT_MS);
 }
 
-async function cancelDictation(): Promise<void> {
+function clearSubmitTimer(): void {
+  if (submitTimer) clearTimeout(submitTimer);
+  submitTimer = null;
+}
+
+/** Releases everything a dictation holds, so nothing it left running can act later */
+function endDictationEarly(): void {
+  dictationId++;
+  clearSubmitTimer();
   stopHoldPoller();
   shortcuts.setCancelActive(false);
   engine.cancelPreview();
+}
+
+function failDictation(message: string, detail: string): void {
+  endDictationEarly();
+  broadcastStatus('error', message, { error: detail });
+  scheduleHidePill(3200);
+  scheduleIdleUnload();
+}
+
+function cancelDictation(): void {
+  if (!startingDictation && !isDictationActive()) return;
+  endDictationEarly();
   safeSend(pillWindow, IPC_CHANNELS.COMMAND_CAPTURE, {
     action: 'cancel',
+    dictationId,
     playSounds: false,
   });
   broadcastStatus('idle', 'Cancelado');
@@ -593,7 +680,16 @@ async function cancelDictation(): Promise<void> {
   scheduleIdleUnload();
 }
 
-async function toggleDictation(): Promise<void> {
+async function toggleDictation(fromShortcut = false): Promise<void> {
+  // Held keys may auto-repeat; in hold mode only releasing them stops the dictation
+  if (
+    fromShortcut &&
+    currentPhase === 'recording' &&
+    store.getSettings().activationMode === 'hold'
+  ) {
+    return;
+  }
+
   const now = Date.now();
   if (now - lastHotkeyAt < 220) return;
   lastHotkeyAt = now;
@@ -610,9 +706,12 @@ async function toggleDictation(): Promise<void> {
 }
 
 async function handleSubmittedAudio(
+  id: number,
   pcmBuffer: ArrayBuffer,
   durationMs: number,
 ): Promise<void> {
+  if (id !== dictationId || !isDictationActive()) return;
+  clearSubmitTimer();
   const settings = store.getSettings();
   const pcm = new Float32Array(pcmBuffer);
 
@@ -620,6 +719,7 @@ async function handleSubmittedAudio(
     if (!engine.isLoaded()) {
       broadcastStatus('loading-model', 'Cargando Parakeet Ultra…');
       const loaded = await ensureEngineReady(false);
+      if (id !== dictationId) return;
       if (!loaded) {
         broadcastStatus('error', engineError ?? 'Error cargando el modelo');
         scheduleHidePill(3200);
@@ -635,9 +735,11 @@ async function handleSubmittedAudio(
       useVad: settings.useVad,
       vocabulary,
     });
+    if (id !== dictationId) return;
 
     const processed = postProcessTranscript(out.text, {
       removeFillerWords: settings.removeFillerWords,
+      language: settings.language === 'auto' ? out.language : settings.language,
       customWords: settings.customWords,
     });
 
@@ -658,15 +760,20 @@ async function handleSubmittedAudio(
       id: crypto.randomUUID(),
       timestamp: Date.now(),
       text: processed,
-      rawText: out.text,
       durationMs: Math.round(durationMs),
       inferenceMs: out.inferenceMs,
       language: out.language || undefined,
       pasted: pasteResult.pasted,
     };
 
-    const nextHistory = store.addHistoryItem(item);
-    safeSend(settingsWindow, IPC_CHANNELS.HISTORY_UPDATED, nextHistory);
+    try {
+      const nextHistory = store.addHistoryItem(item);
+      safeSend(settingsWindow, IPC_CHANNELS.HISTORY_UPDATED, nextHistory);
+    } catch (err) {
+      // The text is already delivered: a full disk must not look like a failed dictation
+      console.warn('[History] Could not save the dictation:', err);
+    }
+    if (id !== dictationId) return;
 
     if (pasteResult.pasted) {
       broadcastStatus('pasted', `Pegado (${out.inferenceMs} ms)`, {
@@ -689,6 +796,7 @@ async function handleSubmittedAudio(
 
     scheduleIdleUnload();
   } catch (err) {
+    if (id !== dictationId) return;
     const msg = err instanceof Error ? err.message : String(err);
     broadcastStatus('error', `Error al transcribir: ${msg}`, { error: msg });
     scheduleHidePill(3200);
@@ -696,10 +804,11 @@ async function handleSubmittedAudio(
   }
 }
 
-async function handlePreviewAudio(pcmBuffer: ArrayBuffer): Promise<string> {
-  if (currentPhase !== 'recording' || !engine.isLoaded()) return '';
+async function handlePreviewAudio(id: number, pcmBuffer: ArrayBuffer): Promise<void> {
+  const isCurrent = () => id === dictationId && currentPhase === 'recording';
+  if (!isCurrent() || !engine.isLoaded()) return;
   const settings = store.getSettings();
-  if (!settings.streamingPreview) return '';
+  if (!settings.streamingPreview) return;
 
   const pcm = new Float32Array(pcmBuffer);
   const out = await engine.transcribePreview(pcm, {
@@ -708,14 +817,15 @@ async function handlePreviewAudio(pcmBuffer: ArrayBuffer): Promise<string> {
     vocabulary: settings.customWords.map((w) => w.term),
   });
 
-  if (!out || !out.text || currentPhase !== 'recording') return '';
+  if (!out?.text || !isCurrent()) return;
 
   const processed = postProcessTranscript(out.text, {
     removeFillerWords: settings.removeFillerWords,
+    language: settings.language === 'auto' ? out.language : settings.language,
     customWords: settings.customWords,
   });
 
-  if (processed && currentPhase === 'recording') {
+  if (processed) {
     safeSend(pillWindow, IPC_CHANNELS.STATUS_CHANGED, {
       phase: 'recording',
       message: 'Escuchando',
@@ -723,13 +833,12 @@ async function handlePreviewAudio(pcmBuffer: ArrayBuffer): Promise<string> {
       shortcutLabel: formatShortcutLabel(settings.shortcut),
     } satisfies DictationStatusPayload);
   }
-  return processed;
 }
 
 function registerConfiguredShortcut(): { ok: boolean; error?: string } {
   const settings = store.getSettings();
   return shortcuts.registerPrimary(settings.shortcut, () => {
-    void toggleDictation();
+    void toggleDictation(true);
   });
 }
 
@@ -754,8 +863,9 @@ function getEffectiveLaunchAtLogin(): boolean {
   }
 }
 
-function applyLaunchAtLogin(enabled: boolean): void {
-  if (!app.isPackaged) return;
+/** Returns what the system actually ended up with, which may refuse the change */
+function applyLaunchAtLogin(enabled: boolean): boolean {
+  if (!app.isPackaged) return enabled;
   try {
     if (process.platform === 'win32') {
       app.setLoginItemSettings({
@@ -771,6 +881,7 @@ function applyLaunchAtLogin(enabled: boolean): void {
   } catch (err) {
     console.warn('[LaunchAtLogin] Failed to update OS login item:', err);
   }
+  return getEffectiveLaunchAtLogin();
 }
 
 function showSettingsWindow(initialTab?: string): void {
@@ -824,11 +935,20 @@ function showSettingsWindow(initialTab?: string): void {
   win.on('closed', () => {
     if (settingsWindow === win) {
       settingsWindow = null;
+      if (!isQuitting) setShortcutSuspended(false);
     }
     if (!isQuitting && process.platform === 'darwin') {
       app.dock?.hide();
     }
   });
+}
+
+/** While recording a new shortcut, the current one must reach the window instead of dictating */
+function setShortcutSuspended(suspended: boolean): void {
+  if (suspended === shortcutSuspended) return;
+  shortcutSuspended = suspended;
+  if (suspended) shortcuts.unregisterPrimary();
+  else registerConfiguredShortcut();
 }
 
 function rebuildTrayMenu(): void {
@@ -861,13 +981,13 @@ function rebuildTrayMenu(): void {
       ? [
           {
             label: 'Cancelar dictado (Esc)',
-            click: () => void cancelDictation(),
+            click: () => cancelDictation(),
           },
         ]
       : []),
     { type: 'separator' },
     { label: statusLine, enabled: false },
-    ...(modelSnap.engineLoaded && currentPhase !== 'recording' && currentPhase !== 'transcribing'
+    ...(modelSnap.engineLoaded && !isDictationActive()
       ? [
           {
             label: 'Liberar memoria ahora (reposo)',
@@ -917,10 +1037,13 @@ function rebuildTrayMenu(): void {
       checked: getEffectiveLaunchAtLogin(),
       enabled: app.isPackaged,
       click: (menuItem) => {
-        const nextVal = menuItem.checked;
-        applyLaunchAtLogin(nextVal);
-        const updated = store.updateSettings({ launchAtLogin: nextVal });
-        safeSend(settingsWindow, IPC_CHANNELS.SETTINGS_UPDATED, updated);
+        const launchAtLogin = applyLaunchAtLogin(menuItem.checked);
+        try {
+          const updated = store.updateSettings({ launchAtLogin });
+          safeSend(settingsWindow, IPC_CHANNELS.SETTINGS_UPDATED, updated);
+        } catch (err) {
+          console.warn('[LaunchAtLogin] Could not save the setting:', err);
+        }
         rebuildTrayMenu();
       },
     },
@@ -944,40 +1067,71 @@ function setupTray(): void {
   rebuildTrayMenu();
 }
 
-function registerIpcHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.GET_SETTINGS, () => store.getSettings());
+type IpcSender = 'settings' | 'pill' | 'any';
 
-  ipcMain.handle(
+/** Each window can only use the channels it needs */
+function handle(
+  channel: string,
+  from: IpcSender,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown,
+): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    const isFrom = (win: BrowserWindow | null) =>
+      Boolean(win && !win.isDestroyed() && win.webContents === event.sender);
+    const allowed =
+      (from !== 'pill' && isFrom(settingsWindow)) || (from !== 'settings' && isFrom(pillWindow));
+    if (!allowed) throw new Error(`${channel} no está permitido desde esta ventana.`);
+    return listener(event, ...args);
+  });
+}
+
+function toPcmBuffer(value: unknown): ArrayBuffer {
+  if (!(value instanceof ArrayBuffer) || value.byteLength % 4 !== 0) {
+    throw new Error('Audio con formato inválido.');
+  }
+  return value;
+}
+
+function registerIpcHandlers(): void {
+  handle(IPC_CHANNELS.GET_SETTINGS, 'settings', () => store.getSettings());
+
+  handle(
     IPC_CHANNELS.UPDATE_SETTINGS,
+    'settings',
     async (_evt, patch: Partial<AppSettings>) => {
       const prev = store.getSettings();
       const updated = store.updateSettings(patch);
+      const shortcutChanged = updated.shortcut !== prev.shortcut;
 
       let shortcutError: string | undefined;
-      if (patch.shortcut !== undefined && patch.shortcut !== prev.shortcut) {
+      // Choosing the same shortcut again retries it if another app had taken it
+      if (patch.shortcut !== undefined && (shortcutChanged || !shortcuts.getActiveAccelerator())) {
         const res = registerConfiguredShortcut();
         if (!res.ok) {
           shortcutError = res.error;
-          store.updateSettings({ shortcut: prev.shortcut });
-          registerConfiguredShortcut();
+          if (shortcutChanged) {
+            store.updateSettings({ shortcut: prev.shortcut });
+            registerConfiguredShortcut();
+          }
         }
       }
 
       if (patch.launchAtLogin !== undefined) {
-        applyLaunchAtLogin(updated.launchAtLogin);
+        const actual = applyLaunchAtLogin(updated.launchAtLogin);
+        if (actual !== updated.launchAtLogin) store.updateSettings({ launchAtLogin: actual });
       }
 
-      if (patch.modelQuality !== undefined && patch.modelQuality !== prev.modelQuality) {
+      if (updated.modelQuality !== prev.modelQuality) {
         // Release old loaded weights; next dictation loads the newly chosen quantization
-        engine.unload();
-        broadcastModelStatus();
+        resetEngine();
         void restartModelsDownload();
       }
 
       if (patch.idleUnloadSeconds !== undefined && engine.isLoaded()) {
         if (updated.idleUnloadSeconds < 0) {
           cancelIdleUnload();
-        } else if (currentPhase === 'idle' || currentPhase === 'pasted') {
+        } else if (!isDictationActive()) {
           scheduleIdleUnload();
         }
       }
@@ -990,44 +1144,44 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.IMPORT_T3_WORDS, () => {
+  handle(IPC_CHANNELS.IMPORT_T3_WORDS, 'settings', () => {
     const res = store.importT3CustomWords();
     const updated = store.getSettings();
     safeSend(settingsWindow, IPC_CHANNELS.SETTINGS_UPDATED, updated);
     return { added: res.added, settings: updated };
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_HISTORY, () => store.getHistory());
+  handle(IPC_CHANNELS.GET_HISTORY, 'settings', () => store.getHistory());
 
-  ipcMain.handle(IPC_CHANNELS.CLEAR_HISTORY, () => {
+  handle(IPC_CHANNELS.CLEAR_HISTORY, 'settings', () => {
     const empty = store.clearHistory();
     safeSend(settingsWindow, IPC_CHANNELS.HISTORY_UPDATED, empty);
     rebuildTrayMenu();
     return empty;
   });
 
-  ipcMain.handle(IPC_CHANNELS.COPY_HISTORY_ITEM, async (_evt, text: string) => {
-    await clipboard.writeText(text);
+  handle(IPC_CHANNELS.COPY_HISTORY_ITEM, 'settings', async (_evt, text: unknown) => {
+    if (typeof text === 'string') await clipboard.writeText(text);
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_MODEL_STATUS, () => buildModelStatusSnapshot());
+  handle(IPC_CHANNELS.GET_MODEL_STATUS, 'settings', () => buildModelStatusSnapshot());
 
-  ipcMain.handle(IPC_CHANNELS.DOWNLOAD_MODELS, async () => {
+  handle(IPC_CHANNELS.DOWNLOAD_MODELS, 'settings', async () => {
     await runModelsDownload();
     return buildModelStatusSnapshot();
   });
 
-  ipcMain.handle(IPC_CHANNELS.RELOAD_ENGINE, async () => {
+  handle(IPC_CHANNELS.RELOAD_ENGINE, 'settings', async () => {
     if (engine.isLoaded()) {
       enterDeepIdle();
     } else {
       await ensureEngineReady(false);
-      scheduleIdleUnload();
+      if (!startingDictation && !isDictationActive()) scheduleIdleUnload();
     }
     return buildModelStatusSnapshot();
   });
 
-  ipcMain.handle(IPC_CHANNELS.OPEN_MODELS_FOLDER, async () => {
+  handle(IPC_CHANNELS.OPEN_MODELS_FOLDER, 'settings', async () => {
     const snap = buildModelStatusSnapshot();
     // While something is missing, open the folder where Voku expects it to be placed
     const folder =
@@ -1038,18 +1192,18 @@ function registerIpcHandlers(): void {
     await shell.openPath(folder);
   });
 
-  ipcMain.handle(IPC_CHANNELS.OPEN_MODEL_DOWNLOAD, async (_evt, id: unknown) => {
+  handle(IPC_CHANNELS.OPEN_MODEL_DOWNLOAD, 'settings', async (_evt, id: unknown) => {
     const snap = buildModelStatusSnapshot();
     await shell.openExternal(id === 'vad' ? snap.vad.downloadUrl : snap.asr.downloadUrl);
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_UPDATE_STATUS, () => updater.getState());
+  handle(IPC_CHANNELS.GET_UPDATE_STATUS, 'settings', () => updater.getState());
 
-  ipcMain.handle(IPC_CHANNELS.CHECK_UPDATES, async () => {
+  handle(IPC_CHANNELS.CHECK_UPDATES, 'settings', async () => {
     return await updater.checkForUpdates(store.getSettings().updateServerUrl);
   });
 
-  ipcMain.handle(IPC_CHANNELS.INSTALL_UPDATE, async () => {
+  handle(IPC_CHANNELS.INSTALL_UPDATE, 'settings', async () => {
     return await updater.downloadAndInstall(
       store.getSettings().updateServerUrl,
       () => {
@@ -1058,8 +1212,7 @@ function registerIpcHandlers(): void {
     );
   });
 
-  ipcMain.handle(IPC_CHANNELS.GET_PLATFORM_INFO, (): PlatformInfo => {
-    const active = shortcuts.getActiveAccelerator();
+  handle(IPC_CHANNELS.GET_PLATFORM_INFO, 'settings', (): PlatformInfo => {
     return {
       platform:
         process.platform === 'darwin'
@@ -1071,34 +1224,47 @@ function registerIpcHandlers(): void {
       isPackaged: app.isPackaged,
       accessibilityTrusted: isAccessibilityTrusted(false),
       t3CustomWordsAvailable: store.hasT3ClientSettings(),
-      shortcutRegistered: Boolean(active),
-      activeShortcut: active ?? store.getSettings().shortcut,
+      shortcutRegistered: shortcutSuspended || Boolean(shortcuts.getActiveAccelerator()),
+      dictationPhase: currentPhase,
+      damagedSettingsBackup: store.getDamagedBackup(),
     };
   });
 
-  ipcMain.handle(IPC_CHANNELS.REQUEST_ACCESSIBILITY, () => {
+  handle(IPC_CHANNELS.REQUEST_ACCESSIBILITY, 'settings', () => {
     return requestAccessibility();
   });
 
-  ipcMain.handle(IPC_CHANNELS.TOGGLE_DICTATION, async () => {
+  handle(IPC_CHANNELS.TOGGLE_DICTATION, 'settings', async () => {
     await toggleDictation();
   });
 
-  ipcMain.handle(IPC_CHANNELS.CANCEL_DICTATION, async () => {
-    await cancelDictation();
+  handle(IPC_CHANNELS.CANCEL_DICTATION, 'any', () => cancelDictation());
+
+  handle(IPC_CHANNELS.CAPTURE_SHORTCUT, 'settings', (_evt, active: unknown) => {
+    setShortcutSuspended(active === true);
   });
 
-  ipcMain.handle(
+  handle(IPC_CHANNELS.CAPTURE_ENDED, 'pill', (_evt, id: unknown, error: unknown) => {
+    if (id !== dictationId || !isDictationActive()) return;
+    if (typeof error === 'string') failDictation('No se pudo abrir el micrófono', error);
+    // Unplugged halfway: keep what was already said
+    else stopDictation();
+  });
+
+  handle(
     IPC_CHANNELS.SUBMIT_AUDIO,
-    async (_evt, pcmBuffer: ArrayBuffer, durationMs: number) => {
-      await handleSubmittedAudio(pcmBuffer, durationMs);
+    'pill',
+    async (_evt, id: number, pcm: unknown, durationMs: unknown) => {
+      const duration = Number.isFinite(durationMs) ? Math.max(0, durationMs as number) : 0;
+      await handleSubmittedAudio(id, toPcmBuffer(pcm), duration);
     },
   );
 
-  ipcMain.handle(
+  handle(
     IPC_CHANNELS.SUBMIT_PREVIEW_AUDIO,
-    async (_evt, pcmBuffer: ArrayBuffer) => {
-      return await handlePreviewAudio(pcmBuffer);
+    'pill',
+    async (_evt, id: number, pcm: unknown) => {
+      await handlePreviewAudio(id, toPcmBuffer(pcm));
     },
   );
 }
@@ -1123,6 +1289,7 @@ app.on('before-quit', () => {
   cancelIdleUnload();
   if (downloadRetryTimer) clearTimeout(downloadRetryTimer);
   stopHoldPoller();
+  clearSubmitTimer();
   shortcuts?.dispose();
   modelManager?.cancelDownload();
   updater?.cancel();
@@ -1137,18 +1304,7 @@ app.on('before-quit', () => {
 function maybeRenameLegacyMacAppBundle(): boolean {
   if (process.platform !== 'darwin' || !app.isPackaged) return false;
 
-  let current = process.execPath;
-  let bundlePath: string | null = null;
-  for (let i = 0; i < 8; i++) {
-    if (current.endsWith('.app')) {
-      bundlePath = current;
-      break;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-
+  const bundlePath = resolveRunningMacAppBundle();
   if (!bundlePath || path.basename(bundlePath) !== 'Dictado Local.app') {
     return false;
   }
@@ -1168,8 +1324,7 @@ function maybeRenameLegacyMacAppBundle(): boolean {
     return false;
   }
 
-  const scriptPath = path.join(os.tmpdir(), `voku-rename-${Date.now()}.sh`);
-  const script = `#!/bin/sh
+  const script = `
 OLD_PID="$1"
 OLD_APP="$2"
 NEW_APP="$3"
@@ -1187,15 +1342,14 @@ if [ -d "$NEW_APP" ]; then
 else
   open -n "$OLD_APP"
 fi
-rm -f "$0"
 `;
 
   try {
-    fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-    const child = spawn('/bin/sh', [scriptPath, String(process.pid), bundlePath, targetBundle], {
-      detached: true,
-      stdio: 'ignore',
-    });
+    const child = spawn(
+      '/bin/sh',
+      ['-c', script, 'voku-rename', String(process.pid), bundlePath, targetBundle],
+      { detached: true, stdio: 'ignore' },
+    );
     child.unref();
     isQuitting = true;
     app.quit();
@@ -1214,23 +1368,24 @@ void app.whenReady().then(async () => {
   }
 
   session.defaultSession.setPermissionRequestHandler(
-    (_webContents, permission, callback) => {
-      if (permission === 'media' || permission === ('audioCapture' as string)) {
-        callback(true);
-      } else {
-        callback(false);
-      }
+    (_webContents, permission, callback, details) => {
+      const mediaTypes = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
+      callback(permission === 'media' && !mediaTypes.includes('video'));
     },
+  );
+  session.defaultSession.setPermissionCheckHandler(
+    (_webContents, permission, _origin, details) =>
+      permission === 'media' && details.mediaType !== 'video',
   );
 
   const userDataDir = app.getPath('userData');
   store = new SettingsStore(userDataDir);
   // Chromium's stack honours the system proxy and certificate store; Node's is the fallback
-  modelManager = new ModelManager(userDataDir, [
+  modelManager = new ModelManager(app.isPackaged ? userDataDir : installedUserDataDir, [
     (url, init) => net.fetch(url, init),
     (url, init) => fetch(url, init),
   ]);
-  engine = new SpeechWorkerClient();
+  engine = new SpeechWorkerClient(broadcastModelStatus);
   shortcuts = new ShortcutManager();
   updater = new AppUpdater((snap) => {
     safeSend(settingsWindow, IPC_CHANNELS.UPDATE_STATUS_CHANGED, snap);
@@ -1239,6 +1394,9 @@ void app.whenReady().then(async () => {
 
   registerIpcHandlers();
   setupTray();
+  nativeTheme.on('updated', () => {
+    if (!isDictationActive() && currentPhase !== 'error') setTrayState('idle');
+  });
   // Pre-warm hidden pill window (no mic, no RAF when hidden) so first hotkey shows instantaneously
   void ensurePillWindowReady();
 
@@ -1253,7 +1411,11 @@ void app.whenReady().then(async () => {
     } else {
       const osOpenAtLogin = getEffectiveLaunchAtLogin();
       if (osOpenAtLogin !== store.getSettings().launchAtLogin) {
-        store.updateSettings({ launchAtLogin: osOpenAtLogin });
+        try {
+          store.updateSettings({ launchAtLogin: osOpenAtLogin });
+        } catch (err) {
+          console.warn('[LaunchAtLogin] Could not save the setting:', err);
+        }
       }
     }
   }
@@ -1286,7 +1448,7 @@ void app.whenReady().then(async () => {
 
   // Clean up any leftover installer files in %TEMP%/voku-updates after launch
   setTimeout(() => {
-    if (!isQuitting) {
+    if (!isQuitting && !updater.isBusy()) {
       cleanupStaleUpdateFiles();
     }
   }, 5000);

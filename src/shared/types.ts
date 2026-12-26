@@ -19,7 +19,6 @@ export interface HistoryItem {
   id: string;
   timestamp: number;
   text: string;
-  rawText: string;
   durationMs: number;
   inferenceMs: number;
   language?: string;
@@ -62,7 +61,6 @@ export type UpdatePhase =
   | 'available'
   | 'downloading'
   | 'verifying'
-  | 'ready-to-install'
   | 'installing'
   | 'error';
 
@@ -114,7 +112,6 @@ export interface DictationStatusPayload {
   message: string;
   partialText?: string;
   finalText?: string;
-  elapsedMs?: number;
   inferenceMs?: number;
   shortcutLabel: string;
   error?: string;
@@ -126,8 +123,12 @@ export interface PlatformInfo {
   isPackaged: boolean;
   accessibilityTrusted: boolean;
   t3CustomWordsAvailable: boolean;
+  /** False when another app owns the shortcut, so pressing it does nothing */
   shortcutRegistered: boolean;
-  activeShortcut: string;
+  /** Phase right now, for a window that opens mid-dictation */
+  dictationPhase: DictationPhase;
+  /** Name of the copy kept when settings.json could not be read at startup */
+  damagedSettingsBackup: string | null;
 }
 
 export const DEFAULT_UPDATE_FEED_URL =
@@ -186,6 +187,8 @@ export const IPC_CHANNELS = {
   CANCEL_DICTATION: 'dictation:cancel',
   SUBMIT_AUDIO: 'dictation:submit-audio',
   SUBMIT_PREVIEW_AUDIO: 'dictation:submit-preview-audio',
+  CAPTURE_ENDED: 'dictation:capture-ended',
+  CAPTURE_SHORTCUT: 'settings:capture-shortcut',
   OPEN_MODELS_FOLDER: 'models:open-folder',
   OPEN_MODEL_DOWNLOAD: 'models:open-download',
   GET_UPDATE_STATUS: 'updates:status',
@@ -198,5 +201,4 @@ export const IPC_CHANNELS = {
   UPDATE_STATUS_CHANGED: 'updates:status-changed',
   HISTORY_UPDATED: 'history:updated',
   SETTINGS_UPDATED: 'settings:updated',
-  AUDIO_LEVEL: 'capture:audio-level',
 } as const;

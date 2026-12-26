@@ -1,11 +1,12 @@
-import { nativeImage, NativeImage } from 'electron';
+import { nativeImage, NativeImage, nativeTheme } from 'electron';
 import zlib from 'node:zlib';
 
 export type TrayVisualState = 'idle' | 'recording' | 'transcribing' | 'loading' | 'error';
 
 /**
  * Generates crisp 32x32 RGBA PNG tray icons matching Voku's 5-bar V-wave brand mark.
- * Uses macOS template mode when idle so the menu bar adapts cleanly to light/dark themes.
+ * Uses macOS template mode when idle so the menu bar adapts cleanly to light/dark themes;
+ * on Windows the idle colour follows the taskbar theme.
  */
 export function createTrayIcon(state: TrayVisualState): NativeImage {
   const size = 32;
@@ -31,7 +32,10 @@ export function createTrayIcon(state: TrayVisualState): NativeImage {
       break;
     case 'idle':
     default:
-      fg = isMac ? [0, 0, 0, 255] : [232, 242, 245, 255];
+      fg =
+        isMac || !nativeTheme.shouldUseDarkColorsForSystemIntegratedUI
+          ? [0, 0, 0, 255]
+          : [232, 242, 245, 255];
       badge = isMac ? null : [45, 212, 191, 255];
       break;
   }

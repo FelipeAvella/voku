@@ -26,6 +26,8 @@ const CHANNELS = {
   CANCEL_DICTATION: 'dictation:cancel',
   SUBMIT_AUDIO: 'dictation:submit-audio',
   SUBMIT_PREVIEW_AUDIO: 'dictation:submit-preview-audio',
+  CAPTURE_ENDED: 'dictation:capture-ended',
+  CAPTURE_SHORTCUT: 'settings:capture-shortcut',
   OPEN_MODELS_FOLDER: 'models:open-folder',
   OPEN_MODEL_DOWNLOAD: 'models:open-download',
   GET_UPDATE_STATUS: 'updates:status',
@@ -41,6 +43,7 @@ const CHANNELS = {
 
 export interface CaptureCommand {
   action: 'start' | 'stop' | 'cancel';
+  dictationId: number;
   deviceId?: string;
   playSounds?: boolean;
   streamingPreview?: boolean;
@@ -55,7 +58,7 @@ const api = {
     shortcutError?: string;
   }> => ipcRenderer.invoke(CHANNELS.UPDATE_SETTINGS, patch),
 
-  importT3Words: (): Promise<{ added: number; settings: AppSettings }> =>
+  importT3Words: (): Promise<{ added: number | null; settings: AppSettings }> =>
     ipcRenderer.invoke(CHANNELS.IMPORT_T3_WORDS),
 
   getHistory: (): Promise<HistoryItem[]> =>
@@ -103,11 +106,23 @@ const api = {
   cancelDictation: (): Promise<void> =>
     ipcRenderer.invoke(CHANNELS.CANCEL_DICTATION),
 
-  submitAudio: (pcmBuffer: ArrayBuffer, durationMs: number): Promise<void> =>
-    ipcRenderer.invoke(CHANNELS.SUBMIT_AUDIO, pcmBuffer, durationMs),
+  submitAudio: (
+    dictationId: number,
+    pcmBuffer: ArrayBuffer,
+    durationMs: number,
+  ): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.SUBMIT_AUDIO, dictationId, pcmBuffer, durationMs),
 
-  submitPreviewAudio: (pcmBuffer: ArrayBuffer): Promise<string> =>
-    ipcRenderer.invoke(CHANNELS.SUBMIT_PREVIEW_AUDIO, pcmBuffer),
+  submitPreviewAudio: (dictationId: number, pcmBuffer: ArrayBuffer): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.SUBMIT_PREVIEW_AUDIO, dictationId, pcmBuffer),
+
+  /** The microphone stopped on its own: with an error, or null if it was just unplugged */
+  captureEnded: (dictationId: number, error: string | null): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.CAPTURE_ENDED, dictationId, error),
+
+  /** Pauses the global shortcut so it can be typed into the recorder */
+  setShortcutCapture: (active: boolean): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.CAPTURE_SHORTCUT, active),
 
   onStatusChanged: (
     listener: (payload: DictationStatusPayload) => void,

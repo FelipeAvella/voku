@@ -4,7 +4,10 @@
  * and publishes a GitHub Release with all packaged artifacts via `gh release`.
  *
  * Usage:
- *   node scripts/publish-github-release.mjs [--notes "Release notes"] [--repo FelipeAvella/voku]
+ *   node scripts/publish-github-release.mjs [--notes "Release notes"] [--repo FelipeAvella/voku] [--require-all]
+ *
+ * Platforms already published for this version are kept, so Windows and macOS can be
+ * uploaded from different machines. --require-all fails if any platform is missing.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -33,6 +36,8 @@ const notes = getFlag(
   '--notes',
   `Voku ${tag} — Dictado por voz local con Parakeet Ultra + Silero VAD, modo reposo ultra-liviano y actualizaciones integradas.`,
 );
+
+const requireAll = args.includes('--require-all');
 
 const platformFiles = [
   {
@@ -113,30 +118,59 @@ for (const extra of extraDownloadFiles) {
   uploadPaths.push(stagedPath);
 }
 
+const missing = platformFiles.filter((item) => !platforms[item.key]);
+if (requireAll && missing.length > 0) {
+  console.error(`[publish] Missing artifacts: ${missing.map((item) => item.local).join(', ')}`);
+  process.exit(1);
+}
+
 if (Object.keys(platforms).length === 0) {
   console.error(`[publish] No release artifacts found in ${releaseDir} for version ${version}`);
   process.exit(1);
 }
 
+/** The published manifest for this version, if there is one */
+function readPublishedManifest() {
+  let release;
+  try {
+    release = JSON.parse(
+      execFileSync('gh', ['release', 'view', tag, '--repo', repo, '--json', 'assets'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    );
+  } catch (err) {
+    // Anything else (network, login) must stop here instead of dropping the other platforms
+    if (/release not found/i.test(String(err.stderr))) return { exists: false, platforms: {} };
+    throw err;
+  }
+  if (!release.assets.some((asset) => asset.name === 'latest.json')) {
+    return { exists: true, platforms: {} };
+  }
+  const published = JSON.parse(
+    execFileSync(
+      'gh',
+      ['release', 'download', tag, '--repo', repo, '--pattern', 'latest.json', '--output', '-'],
+      { encoding: 'utf8' },
+    ),
+  );
+  return { exists: true, platforms: published.version === version ? published.platforms : {} };
+}
+
+const published = readPublishedManifest();
+const releaseExists = published.exists;
+
 const manifest = {
   version,
   releasedAt: new Date().toISOString(),
   notes,
-  platforms,
+  platforms: { ...published.platforms, ...platforms },
 };
 
 const manifestPath = path.join(stagingDir, 'latest.json');
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 fs.copyFileSync(manifestPath, path.join(releaseDir, 'latest.json'));
 uploadPaths.push(manifestPath);
-
-let releaseExists = false;
-try {
-  execFileSync('gh', ['release', 'view', tag, '--repo', repo], { stdio: 'ignore' });
-  releaseExists = true;
-} catch {
-  releaseExists = false;
-}
 
 if (releaseExists) {
   console.log(`[publish] Updating existing GitHub Release ${tag} on ${repo}...`);

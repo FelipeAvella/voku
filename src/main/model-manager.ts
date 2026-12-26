@@ -63,10 +63,11 @@ export class ModelManager {
   constructor(
     userDataDir: string,
     private readonly fetchers: FetchLike[] = [fetch],
+    homeDir: string = os.homedir(),
   ) {
     this.localModelsDir = path.join(userDataDir, 'models');
     this.t3SharedModelsDir = path.join(
-      os.homedir(),
+      homeDir,
       '.t3',
       'userdata',
       'speech',
@@ -100,6 +101,14 @@ export class ModelManager {
       asr: this.resolveSingle('asr', asrSpec),
       vad: this.resolveSingle('vad', vadSpec),
     };
+  }
+
+  /** Falls back to the other installed quality while the chosen one is still missing */
+  resolveForLoading(quality: AppSettings['modelQuality']): ResolvedModelPaths {
+    const chosen = this.resolveModels(quality);
+    if (chosen.asr.source !== 'missing') return chosen;
+    const other = this.resolveModels(quality === 'Q8_0' ? 'Q4_K_M' : 'Q8_0');
+    return other.asr.source === 'missing' ? chosen : other;
   }
 
   private resolveSingle(
