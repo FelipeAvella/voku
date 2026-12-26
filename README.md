@@ -22,6 +22,14 @@ Descarga el instalador desde la última versión en [GitHub Releases](https://gi
 - **macOS (Apple Silicon):** `Voku-x.y.z-arm64.dmg` — arrastra **Voku.app** a `/Applications`.
   - La primera vez concede permisos de **Micrófono** y **Accesibilidad** (para pegar con `⌘V`). Si macOS muestra aviso al ser una compilación open-source sin firma de pago, ábrela con clic derecho → **Abrir** o ejecuta `xattr -dr com.apple.quarantine "/Applications/Voku.app"`.
 
+### Si el modelo no se descarga
+
+Voku descarga los modelos al abrirse por primera vez, reanuda la descarga si se corta y verifica su SHA-256. Si tu red o antivirus la bloquea, hazlo a mano:
+
+1. Descarga [`parakeet-ultra-Q8_0.gguf`](https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q8_0.gguf) y [`silero-vad-v6.2-F32.gguf`](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf).
+2. Muévelos, sin cambiarles el nombre, a `%APPDATA%\Voku\models` (Windows) o `~/Library/Application Support/Voku/models` (macOS). También puedes abrir la carpeta desde **Modelos → Abrir carpeta de modelos**.
+3. Vuelve a la ventana de Voku: los reconoce al instante.
+
 ## Desarrollo y publicación
 
 Requisitos: Node.js 22+.

@@ -139,3 +139,126 @@ test('fetchSecureUpdate follows safe redirects and stops at an insecure hop', as
   await assert.rejects(fetchSecureUpdate(`${base}/insecure`), /https/);
   await assert.rejects(fetchSecureUpdate(`${base}/loop`), /redirecciones/);
 });
+
+const crypto = require('node:crypto');
+const { downloadResumable } = require('../dist/main/resumable-download.js');
+
+const MODEL = Buffer.concat([Buffer.from('GGUF'), crypto.randomBytes(300_000)]);
+const MODEL_SHA = crypto.createHash('sha256').update(MODEL).digest('hex');
+
+/** Serves MODEL through `handler(req, res, requestNumber)` and downloads it to a temp dir. */
+async function downloadFrom(t, handler, overrides = {}) {
+  const http = require('node:http');
+  const ranges = [];
+  const server = http.createServer((req, res) => {
+    ranges.push(req.headers.range ?? null);
+    handler(req, res, ranges.length);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-dl-'));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const destPath = path.join(dir, 'models', 'model.gguf');
+  const run = () =>
+    downloadResumable({
+      url: `http://127.0.0.1:${server.address().port}/model.gguf`,
+      destPath,
+      sizeBytes: MODEL.length,
+      sha256: MODEL_SHA,
+      fetchers: [fetch],
+      signal: new AbortController().signal,
+      retryDelaysMs: [5, 5],
+      stallTimeoutMs: 300,
+      ...overrides,
+    });
+  return { run, ranges, destPath };
+}
+
+function serveRange(req, res, body = MODEL) {
+  const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0);
+  if (start > 0) {
+    res.writeHead(206, { 'content-range': `bytes ${start}-${body.length - 1}/${body.length}` });
+  }
+  res.end(body.subarray(start));
+}
+
+test('downloadResumable resumes after a dropped and a stalled connection', async (t) => {
+  const { run, ranges, destPath } = await downloadFrom(t, (req, res, n) => {
+    if (n === 1) {
+      res.writeHead(200, { 'content-length': MODEL.length });
+      res.write(MODEL.subarray(0, 100_000), () => setTimeout(() => res.destroy(), 50));
+    } else if (n === 2) {
+      const start = Number(/bytes=(\d+)-/.exec(req.headers.range)[1]);
+      res.writeHead(206, { 'content-range': `bytes ${start}-${MODEL.length - 1}/${MODEL.length}` });
+      res.write(MODEL.subarray(start, start + 50_000)); // ...and never ends
+    } else serveRange(req, res);
+  });
+  await run();
+  assert.deepEqual(fs.readFileSync(destPath), MODEL);
+  assert.deepEqual(ranges, [null, 'bytes=100000-', 'bytes=150000-']);
+  assert.equal(fs.existsSync(`${destPath}.part`), false);
+});
+
+test('downloadResumable starts over when the server ignores Range', async (t) => {
+  const { run, destPath } = await downloadFrom(t, (_req, res) => res.end(MODEL));
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.writeFileSync(`${destPath}.part`, MODEL.subarray(0, 1000));
+  await run();
+  assert.deepEqual(fs.readFileSync(destPath), MODEL);
+});
+
+test('downloadResumable rejects web pages and corrupt files without installing them', async (t) => {
+  const portal = await downloadFrom(t, (_req, res) => res.end('<html>login</html>'));
+  await assert.rejects(portal.run(), /página web/);
+  assert.equal(portal.ranges.length, 3);
+  assert.equal(fs.existsSync(portal.destPath), false);
+
+  const corrupt = Buffer.from(MODEL);
+  corrupt[5000] ^= 0xff;
+  const bad = await downloadFrom(t, (req, res) => serveRange(req, res, corrupt));
+  await assert.rejects(bad.run(), /SHA-256/);
+  assert.equal(bad.ranges.length, 2);
+  assert.equal(fs.existsSync(bad.destPath), false);
+});
+
+test('downloadResumable falls back to the next network stack and explains failures', async (t) => {
+  const certError = () =>
+    Promise.reject(
+      new TypeError('fetch failed', {
+        cause: Object.assign(new Error('bad chain'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }),
+      }),
+    );
+  const ok = await downloadFrom(t, (req, res) => serveRange(req, res), { fetchers: [certError, fetch] });
+  await ok.run();
+  assert.deepEqual(fs.readFileSync(ok.destPath), MODEL);
+
+  const blocked = await downloadFrom(t, (req, res) => serveRange(req, res), { fetchers: [certError] });
+  await assert.rejects(blocked.run(), /antivirus.*UNABLE_TO_VERIFY_LEAF_SIGNATURE/);
+});
+
+test('downloadResumable stops on cancel and keeps the partial for later', async (t) => {
+  const abort = new AbortController();
+  const { run, destPath } = await downloadFrom(
+    t,
+    (_req, res) => void res.write(MODEL.subarray(0, 100_000)),
+    { signal: abort.signal, stallTimeoutMs: 5000, onProgress: (n) => n >= 100_000 && abort.abort() },
+  );
+  await assert.rejects(run(), { name: 'AbortError' });
+  assert.equal(fs.statSync(`${destPath}.part`).size, 100_000);
+});
+
+test('ModelManager treats a truncated model as missing', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-trunc-'));
+  try {
+    const mm = new ModelManager(tmpDir);
+    const file = path.join(mm.getLocalModelsDir(), 'parakeet-ultra-Q4_K_M.gguf');
+    fs.writeFileSync(file, 'GGUF');
+    fs.truncateSync(file, 200 * 1024 * 1024);
+    assert.notEqual(mm.resolveModels('Q4_K_M').asr.path, file);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

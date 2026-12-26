@@ -107,6 +107,10 @@
   const vadModelPath = document.getElementById('vadModelPath') as HTMLDivElement;
   const downloadLabel = document.getElementById('downloadLabel') as HTMLDivElement;
   const downloadModelsBtn = document.getElementById('downloadModelsBtn') as HTMLButtonElement;
+  const manualDownloadRow = document.getElementById('manualDownloadRow') as HTMLDivElement;
+  const manualAsrBtn = document.getElementById('manualAsrBtn') as HTMLButtonElement;
+  const manualVadBtn = document.getElementById('manualVadBtn') as HTMLButtonElement;
+  const manualFolderBtn = document.getElementById('manualFolderBtn') as HTMLButtonElement;
   const downloadProgressWrap = document.getElementById('downloadProgressWrap') as HTMLDivElement;
   const downloadProgressFill = document.getElementById('downloadProgressFill') as HTMLDivElement;
 
@@ -420,9 +424,14 @@
       'is-hidden',
       !(modelStatus.asr.source === 'missing' && !modelStatus.downloadProgress.active),
     );
-    if (modelStatus.error && modelStatus.asr.source === 'missing') {
-      modelMissingText.textContent = modelStatus.error;
-    }
+    modelMissingText.textContent =
+      modelStatus.error ?? 'Falta descargar Parakeet Ultra para comenzar a dictar.';
+
+    manualDownloadRow.classList.toggle('is-hidden', !missingAny);
+    manualAsrBtn.classList.toggle('is-hidden', modelStatus.asr.source !== 'missing');
+    manualAsrBtn.textContent = `Descargar ${modelStatus.asr.filename}`;
+    manualVadBtn.classList.toggle('is-hidden', modelStatus.vad.source !== 'missing');
+    manualVadBtn.textContent = `Descargar ${modelStatus.vad.filename}`;
 
     downloadModelsBtn.disabled = modelStatus.downloadProgress.active || !missingAny;
     downloadModelsBtn.textContent = modelStatus.downloadProgress.active
@@ -433,7 +442,11 @@
 
     if (modelStatus.downloadProgress.active) {
       const dp = modelStatus.downloadProgress;
-      downloadLabel.textContent = `Descargando ${dp.filename}: ${formatBytes(dp.receivedBytes)} / ${formatBytes(dp.totalBytes)} (${dp.percent}%)`;
+      downloadLabel.textContent = !dp.filename
+        ? 'Conectando con Hugging Face…'
+        : dp.receivedBytes === dp.totalBytes
+          ? `Comprobando ${dp.filename}…`
+          : `Descargando ${dp.filename}: ${formatBytes(dp.receivedBytes)} / ${formatBytes(dp.totalBytes)} (${dp.percent}%)`;
       downloadProgressWrap.style.display = 'block';
       downloadProgressFill.style.width = `${dp.percent}%`;
     } else {
@@ -874,6 +887,18 @@
     } finally {
       reloadEngineBtn.disabled = false;
     }
+  });
+
+  manualAsrBtn.addEventListener('click', () => {
+    void window.dictadoApi.openModelDownload('asr');
+  });
+
+  manualVadBtn.addEventListener('click', () => {
+    void window.dictadoApi.openModelDownload('vad');
+  });
+
+  manualFolderBtn.addEventListener('click', () => {
+    void window.dictadoApi.openModelsFolder();
   });
 
   openModelsFolderBtn.addEventListener('click', () => {

@@ -142,6 +142,7 @@ interface DictadoBridgeApi {
   downloadModels(): Promise<ModelStatusSnapshot>;
   reloadEngine(): Promise<ModelStatusSnapshot>;
   openModelsFolder(): Promise<void>;
+  openModelDownload(id: 'asr' | 'vad'): Promise<void>;
   getUpdateStatus(): Promise<UpdateStateSnapshot>;
   checkForUpdates(): Promise<UpdateStateSnapshot>;
   installUpdate(): Promise<UpdateStateSnapshot>;

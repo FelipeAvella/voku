@@ -4,6 +4,7 @@ import {
   clipboard,
   ipcMain,
   Menu,
+  net,
   screen,
   session,
   shell,
@@ -66,6 +67,10 @@ let isQuitting = false;
 let currentPhase: DictationPhase = 'idle';
 let engineLoading = false;
 let engineError: string | null = null;
+let downloadError: string | null = null;
+let activeDownloadPromise: Promise<boolean> | null = null;
+let downloadRetryTimer: NodeJS.Timeout | null = null;
+const DOWNLOAD_RETRY_INTERVAL_MS = 5 * 60_000;
 let downloadState: ModelStatusSnapshot['downloadProgress'] = {
   active: false,
   fileId: null,
@@ -94,6 +99,7 @@ function getRendererFile(filename: string): string {
 function buildModelStatusSnapshot(): ModelStatusSnapshot {
   const settings = store.getSettings();
   const resolved = modelManager.resolveModels(settings.modelQuality);
+  const missingAny = resolved.asr.source === 'missing' || resolved.vad.source === 'missing';
   return {
     ready: resolved.asr.source !== 'missing',
     engineLoaded: engine.isLoaded(),
@@ -102,7 +108,8 @@ function buildModelStatusSnapshot(): ModelStatusSnapshot {
     asr: resolved.asr,
     vad: resolved.vad,
     downloadProgress: { ...downloadState },
-    error: engineError,
+    // A failed download stops mattering once the files show up, e.g. copied by hand
+    error: engineError ?? (missingAny ? downloadError : null),
   };
 }
 
@@ -270,7 +277,7 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
 
   if (resolved.asr.source === 'missing') {
     if (!autoDownloadIfMissing) {
-      engineError =
+      downloadError ??=
         'Falta descargar el modelo Parakeet Ultra. Haz clic en "Descargar modelos" en Ajustes.';
       broadcastModelStatus();
       return false;
@@ -316,55 +323,70 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
   return activeLoadPromise;
 }
 
-async function runModelsDownload(): Promise<boolean> {
-  if (downloadState.active) return false;
+const NO_DOWNLOAD: ModelStatusSnapshot['downloadProgress'] = {
+  active: false,
+  fileId: null,
+  filename: '',
+  receivedBytes: 0,
+  totalBytes: 0,
+  percent: 0,
+};
 
-  const settings = store.getSettings();
+function areModelsMissing(): boolean {
+  const { asr, vad } = modelManager.resolveModels(store.getSettings().modelQuality);
+  return asr.source === 'missing' || vad.source === 'missing';
+}
+
+/** Concurrent callers share the same download */
+function runModelsDownload(): Promise<boolean> {
+  activeDownloadPromise ??= downloadMissingModels().finally(() => {
+    activeDownloadPromise = null;
+  });
+  return activeDownloadPromise;
+}
+
+async function downloadMissingModels(): Promise<boolean> {
+  if (downloadRetryTimer) {
+    clearTimeout(downloadRetryTimer);
+    downloadRetryTimer = null;
+  }
   engineError = null;
-  downloadState = {
-    active: true,
-    fileId: null,
-    filename: '',
-    receivedBytes: 0,
-    totalBytes: 0,
-    percent: 0,
-  };
+  downloadError = null;
+  downloadState = { ...NO_DOWNLOAD, active: true };
   broadcastModelStatus();
 
+  let ok = false;
   try {
     await modelManager.ensureModelsDownloaded(
-      settings.modelQuality,
+      store.getSettings().modelQuality,
       (progress: DownloadProgress) => {
-        downloadState = {
-          active: true,
-          ...progress,
-        };
+        downloadState = { active: true, ...progress };
         broadcastModelStatus();
       },
     );
-    downloadState = {
-      active: false,
-      fileId: null,
-      filename: '',
-      receivedBytes: 0,
-      totalBytes: 0,
-      percent: 100,
-    };
-    broadcastModelStatus();
-    return true;
+    ok = true;
   } catch (err) {
-    downloadState = {
-      active: false,
-      fileId: null,
-      filename: '',
-      receivedBytes: 0,
-      totalBytes: 0,
-      percent: 0,
-    };
-    engineError = err instanceof Error ? err.message : String(err);
-    broadcastModelStatus();
-    return false;
+    const cancelled = err instanceof Error && err.name === 'AbortError';
+    if (!cancelled) {
+      console.warn('[Models] Download failed:', err);
+      downloadError = err instanceof Error ? err.message : String(err);
+      // E.g. the PC booted without network: recover without the user having to come back
+      downloadRetryTimer = setTimeout(() => {
+        downloadRetryTimer = null;
+        if (!isQuitting && areModelsMissing()) void runModelsDownload();
+      }, DOWNLOAD_RETRY_INTERVAL_MS);
+    }
   }
+  downloadState = { ...NO_DOWNLOAD };
+  if (!isQuitting) broadcastModelStatus();
+  return ok;
+}
+
+/** The running download may be for the quantization the user just moved away from */
+async function restartModelsDownload(): Promise<void> {
+  modelManager.cancelDownload();
+  await activeDownloadPromise;
+  if (!isQuitting && areModelsMissing()) await runModelsDownload();
 }
 
 async function ensureMicPermissionOnMac(): Promise<boolean> {
@@ -455,8 +477,9 @@ async function startDictation(): Promise<void> {
     showSettingsWindow('models');
     await ensurePillWindowReady();
     showPill();
-    broadcastStatus('error', 'Descarga Parakeet Ultra para dictar', {
-      error: 'Modelo no encontrado en disco.',
+    void runModelsDownload();
+    broadcastStatus('error', `Descargando el modelo de voz (${downloadState.percent}%)`, {
+      error: 'Podrás dictar cuando termine la descarga.',
     });
     scheduleHidePill(3000);
     scheduleIdleUnload();
@@ -788,6 +811,9 @@ function showSettingsWindow(initialTab?: string): void {
     initialTab ? { hash: initialTab } : undefined,
   );
 
+  // Pick up models the user just copied into the folder by hand
+  win.on('focus', broadcastModelStatus);
+
   // Destroy the window on close instead of hiding it, releasing its renderer process & RAM
   win.on('closed', () => {
     if (settingsWindow === win) {
@@ -811,6 +837,8 @@ function rebuildTrayMenu(): void {
     ? `Parakeet activo (${modelSnap.backend})`
     : modelSnap.loading
       ? 'Cargando Parakeet Ultra…'
+      : modelSnap.downloadProgress.active
+        ? `Descargando modelo (${modelSnap.downloadProgress.percent}%)`
       : modelSnap.asr.source === 'missing'
         ? 'Modelo pendiente de descarga'
         : 'En reposo (0 MB modelo — listo al dictar)';
@@ -937,6 +965,7 @@ function registerIpcHandlers(): void {
         // Release old loaded weights; next dictation loads the newly chosen quantization
         engine.unload();
         broadcastModelStatus();
+        void restartModelsDownload();
       }
 
       if (patch.idleUnloadSeconds !== undefined && engine.isLoaded()) {
@@ -994,10 +1023,18 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.OPEN_MODELS_FOLDER, async () => {
     const snap = buildModelStatusSnapshot();
-    const folder = snap.asr.path
-      ? path.dirname(snap.asr.path)
-      : modelManager.getLocalModelsDir();
+    // While something is missing, open the folder where Voku expects it to be placed
+    const folder =
+      snap.asr.path && snap.vad.path
+        ? path.dirname(snap.asr.path)
+        : modelManager.getLocalModelsDir();
+    fs.mkdirSync(folder, { recursive: true });
     await shell.openPath(folder);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.OPEN_MODEL_DOWNLOAD, async (_evt, id: unknown) => {
+    const snap = buildModelStatusSnapshot();
+    await shell.openExternal(id === 'vad' ? snap.vad.downloadUrl : snap.asr.downloadUrl);
   });
 
   ipcMain.handle(IPC_CHANNELS.GET_UPDATE_STATUS, () => updater.getState());
@@ -1078,6 +1115,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   isQuitting = true;
   cancelIdleUnload();
+  if (downloadRetryTimer) clearTimeout(downloadRetryTimer);
   stopHoldPoller();
   shortcuts?.dispose();
   modelManager?.cancelDownload();
@@ -1181,7 +1219,11 @@ void app.whenReady().then(async () => {
 
   const userDataDir = app.getPath('userData');
   store = new SettingsStore(userDataDir);
-  modelManager = new ModelManager(userDataDir);
+  // Chromium's stack honours the system proxy and certificate store; Node's is the fallback
+  modelManager = new ModelManager(userDataDir, [
+    (url, init) => net.fetch(url, init),
+    (url, init) => fetch(url, init),
+  ]);
   engine = new SpeechWorkerClient();
   shortcuts = new ShortcutManager();
   updater = new AppUpdater((snap) => {
@@ -1209,6 +1251,8 @@ void app.whenReady().then(async () => {
       }
     }
   }
+
+  if (areModelsMissing()) void runModelsDownload();
 
   // Only preload the speech worker at startup if the user explicitly chose "never unload" (-1).
   // By default (idleUnloadSeconds >= 0), boot in deep sleep: 0 MB model RAM, 0 MB VRAM, 0 renderers!

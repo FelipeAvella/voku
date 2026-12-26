@@ -491,7 +491,9 @@ body.console-body {
   background: rgba(248, 113, 113, 0.09);
 }
 
-.banner.is-hidden {
+.banner.is-hidden,
+.setting-row.is-hidden,
+.btn.is-hidden {
   display: none;
 }
 

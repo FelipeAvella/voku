@@ -27,6 +27,7 @@ const CHANNELS = {
   SUBMIT_AUDIO: 'dictation:submit-audio',
   SUBMIT_PREVIEW_AUDIO: 'dictation:submit-preview-audio',
   OPEN_MODELS_FOLDER: 'models:open-folder',
+  OPEN_MODEL_DOWNLOAD: 'models:open-download',
   GET_UPDATE_STATUS: 'updates:status',
   CHECK_UPDATES: 'updates:check',
   INSTALL_UPDATE: 'updates:install',
@@ -77,6 +78,9 @@ const api = {
 
   openModelsFolder: (): Promise<void> =>
     ipcRenderer.invoke(CHANNELS.OPEN_MODELS_FOLDER),
+
+  openModelDownload: (id: 'asr' | 'vad'): Promise<void> =>
+    ipcRenderer.invoke(CHANNELS.OPEN_MODEL_DOWNLOAD, id),
 
   getUpdateStatus: (): Promise<UpdateStateSnapshot> =>
     ipcRenderer.invoke(CHANNELS.GET_UPDATE_STATUS),

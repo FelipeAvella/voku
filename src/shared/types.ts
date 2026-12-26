@@ -187,6 +187,7 @@ export const IPC_CHANNELS = {
   SUBMIT_AUDIO: 'dictation:submit-audio',
   SUBMIT_PREVIEW_AUDIO: 'dictation:submit-preview-audio',
   OPEN_MODELS_FOLDER: 'models:open-folder',
+  OPEN_MODEL_DOWNLOAD: 'models:open-download',
   GET_UPDATE_STATUS: 'updates:status',
   CHECK_UPDATES: 'updates:check',
   INSTALL_UPDATE: 'updates:install',
