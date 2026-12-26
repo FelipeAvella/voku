@@ -406,6 +406,10 @@ async function ensurePillWindowReady(): Promise<void> {
   }
 
   const win = new BrowserWindow({
+    // macOS decides when the window is created whether it may join fullscreen Spaces, and
+    // refuses regular windows of apps showing a Dock icon, as Voku does while launching or
+    // with Settings open. Panels are always allowed.
+    ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
     width: 480,
     height: 208,
     show: false,
@@ -428,11 +432,13 @@ async function ensurePillWindowReady(): Promise<void> {
     },
   });
 
+  win.setAlwaysOnTop(true, 'screen-saver');
   if (process.platform === 'darwin') {
-    win.setAlwaysOnTop(true, 'floating');
-    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  } else {
-    win.setAlwaysOnTop(true, 'screen-saver');
+    // Follow the user across every Space. The Dock icon is managed with the Settings window.
+    win.setVisibleOnAllWorkspaces(true, {
+      visibleOnFullScreen: true,
+      skipTransformProcessType: true,
+    });
   }
 
   pillWindow = win;
