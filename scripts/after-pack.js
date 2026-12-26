@@ -19,6 +19,8 @@ const path = require('node:path');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
 const IDENTITY = 'Voku Code Signing';
+// disable-library-validation has to stay: without an Apple Team ID, macOS refuses to load
+// even Voku's own frameworks, and the app does not start
 const ENTITLEMENTS = path.join(__dirname, '..', 'build', 'entitlements.mac.plist');
 
 exports.default = async function afterPack(context) {
@@ -29,6 +31,11 @@ exports.default = async function afterPack(context) {
     [FuseV1Options.RunAsNode]: false,
     [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
     [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    // Only on macOS, where it has been tested: refuse a modified or replaced app.asar
+    ...(isMac && {
+      [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
+      [FuseV1Options.OnlyLoadAppFromAsar]: true,
+    }),
   });
 
   if (isMac) signMac(context);
@@ -60,6 +67,7 @@ function signMac(context) {
   const { id: appId, productFilename } = context.packager.appInfo;
   const app = path.join(context.appOutDir, `${productFilename}.app`);
   const frameworks = path.join(app, 'Contents', 'Frameworks');
+  const unpacked = path.join(app, 'Contents', 'Resources', 'app.asar.unpacked');
   const run = (cmd, args) =>
     execFileSync(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'] });
   const sign = (target, ...extra) =>
@@ -75,7 +83,13 @@ function signMac(context) {
     stdio: ['pipe', 'ignore', 'ignore'],
   });
   try {
-    // Inside-out: frameworks (with their own nested code), helper apps, then Voku itself
+    // Inside-out: native modules, frameworks (with their own nested code), helper apps, then Voku
+    const natives = fs
+      .readdirSync(unpacked, { recursive: true })
+      .filter((name) => /\.(node|dylib)$/.test(name))
+      .map((name) => path.join(unpacked, name))
+      .filter((file) => fs.lstatSync(file).isFile());
+    for (const file of natives) sign(file);
     const nested = fs.readdirSync(frameworks).map((name) => path.join(frameworks, name));
     for (const item of nested.filter((p) => !p.endsWith('.app'))) sign(item, '--deep');
     for (const item of nested.filter((p) => p.endsWith('.app'))) {

@@ -45,7 +45,7 @@ npm run dist:mac    # genera DMG y ZIP para macOS (ejecutar en Mac)
 
 Para publicar desde tus equipos, sube la versión en `package.json`, genera los paquetes en cada sistema y ejecuta `npm run publish:github` en cada uno: el segundo envío conserva en `latest.json` lo que ya publicó el primero. Los paquetes de macOS necesitan la identidad de firma descrita en `scripts/after-pack.js`.
 
-Al empujar un tag `v*` (por ejemplo `git tag v0.3.1 && git push --tags`), GitHub Actions compila automáticamente Windows (`x64`) y macOS Apple Silicon (`arm64`), genera `latest.json` con firmas SHA-256 y publica la Release para que todas las instalaciones se actualicen en un clic. Este camino falla en macOS mientras GitHub Actions no tenga esa identidad de firma.
+Al empujar un tag `v*` (por ejemplo `git tag v0.3.1 && git push --tags`), GitHub Actions compila automáticamente Windows (`x64`) y macOS Apple Silicon (`arm64`), genera `latest.json` con firmas SHA-256 y publica la Release para que todas las instalaciones se actualicen en un clic. Para macOS necesita esa identidad en el entorno `release` del repositorio, en los secretos `VOKU_SIGNING_KEYCHAIN_BASE64` y `VOKU_SIGNING_KEYCHAIN_PASSWORD`; sin ellos se detiene antes de publicar.
 
 ## Licencia
 

@@ -117,6 +117,22 @@ test('SettingsStore migrates, caps the history and clears the old copy too', (t)
   assert.equal(fs.existsSync(path.join(legacy, 'history.json')), false);
 });
 
+test('SettingsStore clears damaged history copies but keeps damaged settings', (t) => {
+  const { root, open } = makeStoreDir(t);
+  const { dir } = open();
+  fs.writeFileSync(path.join(dir, 'history.json'), '[{"text":"privado"');
+  fs.writeFileSync(path.join(dir, 'history.json.123.tmp'), '[{"text":"privado"');
+  fs.writeFileSync(path.join(dir, 'settings.damaged-1.json'), '{');
+  const store = open();
+  assert.ok(fs.readdirSync(dir).some((name) => name.startsWith('history.damaged-')));
+  store.clearHistory();
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((name) => name.startsWith('history')),
+    ['history.json'],
+  );
+  assert.equal(fs.existsSync(path.join(dir, 'settings.damaged-1.json')), true);
+});
+
 test('SettingsStore reports a failed T3 Code import', (t) => {
   const { root, open } = makeStoreDir(t);
   const store = open();

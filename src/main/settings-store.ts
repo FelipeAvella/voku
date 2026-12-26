@@ -73,6 +73,12 @@ export class SettingsStore {
     for (const folder of LEGACY_FOLDERS) {
       fs.rmSync(path.join(path.dirname(this.dir), folder, 'history.json'), { force: true });
     }
+    // Damaged copies set aside and writes cut short hold dictations as well
+    for (const name of fs.readdirSync(this.dir)) {
+      if (/^history\.(damaged-\d+\.json|json\.\d+\.tmp)$/.test(name)) {
+        fs.rmSync(path.join(this.dir, name), { force: true });
+      }
+    }
     return [];
   }
 
