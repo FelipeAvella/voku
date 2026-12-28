@@ -37,11 +37,9 @@ jobs:
             release/Voku Portable *.exe
           if-no-files-found: error
 
-  # Runs after Windows so that a single approval covers signing both the app and the update list
   build-mac:
-    needs: build-win
     runs-on: macos-15
-    # Holds the signing keys; restrict it to v* tags and main, with manual approval
+    # Holds the app signing identity; restrict it to v* tags and main, with manual approval
     environment: release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -78,9 +76,32 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/voku-signing/voku-signing.keychain-db" || true
           rm -rf "$RUNNER_TEMP/voku-signing"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mac-artifacts
+          path: |
+            release/Voku-*-arm64.dmg
+            release/Voku-*-arm64-mac.zip
+          if-no-files-found: error
+
+  # Alone on a clean machine: no npm ci, cache, tests or builds may ever run next to this key
+  sign-update-list:
+    needs: [build-win, build-mac]
+    runs-on: ubuntu-latest
+    # Holds the update key; restrict it to v* tags and main, with manual approval
+    environment: update-signing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: win-artifacts
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-artifacts
           path: release
       - name: Sign the update list
         env:
@@ -94,15 +115,12 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: mac-artifacts
-          path: |
-            release/Voku-*-arm64.dmg
-            release/Voku-*-arm64-mac.zip
-            release/latest.json
+          name: update-list
+          path: release/latest.json
           if-no-files-found: error
 
   publish:
-    needs: [build-win, build-mac]
+    needs: [build-win, build-mac, sign-update-list]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -118,6 +136,10 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: mac-artifacts
+          path: release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: update-list
           path: release
       - name: Check that the tag matches package.json
         if: github.ref_type == 'tag'

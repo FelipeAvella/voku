@@ -33,7 +33,13 @@ const COHERE_BASE =
 const SILERO_BASE =
   'https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448';
 
-type ModelCatalog = Record<ModelQuality | 'VAD', ModelSpec>;
+const NANO_BASE =
+  'https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11';
+
+type ModelCatalog = Record<ModelQuality | 'VAD', ModelSpec> & {
+  /** No longer offered: only used until the chosen model arrives, then deleted */
+  retired?: ModelSpec;
+};
 
 const MODEL_CATALOG: ModelCatalog = {
   Q8_0: {
@@ -43,12 +49,14 @@ const MODEL_CATALOG: ModelCatalog = {
     sizeBytes: 740_363_168,
     sha256: '007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59',
   },
-  Q4_K_M: {
-    name: 'Liviano (Parakeet Ultra)',
-    filename: 'parakeet-ultra-Q4_K_M.gguf',
-    url: `${PARAKEET_BASE}/parakeet-ultra-Q4_K_M.gguf`,
-    sizeBytes: 486_280_096,
-    sha256: 'c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9',
+  // As accurate as Parakeet Ultra in Spanish and English, smaller and faster, but with fewer
+  // languages and without custom vocabulary
+  'cohere-2.0-nano': {
+    name: 'Liviano (Cohere Transcribe 2.0 Nano)',
+    filename: 'cohere-transcribe-2.0-nano-Q4_K_M.gguf',
+    url: `${NANO_BASE}/cohere-transcribe-2.0-nano-Q4_K_M.gguf`,
+    sizeBytes: 334_728_224,
+    sha256: '96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81',
   },
   // More accurate than Parakeet Ultra, but slower, larger and without custom vocabulary
   'cohere-2.0': {
@@ -57,6 +65,14 @@ const MODEL_CATALOG: ModelCatalog = {
     url: `${COHERE_BASE}/cohere-transcribe-2.0-Q5_K_M.gguf`,
     sizeBytes: 1_660_023_168,
     sha256: 'dc4636fdfaee6f073eedc9f596277571b0d8ae978d5cb350aea1b68f9b1d6c72',
+  },
+  // The light model up to 0.3.13
+  retired: {
+    name: 'Liviano anterior (Parakeet Ultra)',
+    filename: 'parakeet-ultra-Q4_K_M.gguf',
+    url: `${PARAKEET_BASE}/parakeet-ultra-Q4_K_M.gguf`,
+    sizeBytes: 486_280_096,
+    sha256: 'c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9',
   },
   VAD: {
     name: 'Detector de voz (Silero VAD)',
@@ -67,9 +83,9 @@ const MODEL_CATALOG: ModelCatalog = {
   },
 };
 
-export const MODEL_QUALITIES: ModelQuality[] = ['Q4_K_M', 'Q8_0', 'cohere-2.0'];
+export const MODEL_QUALITIES: ModelQuality[] = ['cohere-2.0-nano', 'Q8_0', 'cohere-2.0'];
 /** The largest one last: this computer may not be up to it */
-const FALLBACK_ORDER: ModelQuality[] = ['Q8_0', 'Q4_K_M', 'cohere-2.0'];
+const FALLBACK_ORDER = ['Q8_0', 'cohere-2.0-nano', 'retired', 'cohere-2.0'] as const;
 
 const GIB = 1024 ** 3;
 
@@ -81,7 +97,7 @@ export function assessComputer(
   // Systems report slightly less than the memory installed
   const modest = memoryBytes < 7 * GIB || threads < 4;
   return {
-    recommendedModel: modest ? 'Q4_K_M' : 'Q8_0',
+    recommendedModel: modest ? 'cohere-2.0-nano' : 'Q8_0',
     canRunLargeModel: memoryBytes >= 15 * GIB && threads >= 8,
   };
 }
@@ -124,11 +140,16 @@ export class ModelManager {
   private removeObsoletePartials(): void {
     for (const spec of Object.values(this.catalog)) {
       if (this.resolveSingle('asr', spec).source === 'missing') continue;
-      try {
-        fs.rmSync(path.join(this.localModelsDir, `${spec.filename}.part`), { force: true });
-      } catch {
-        // ignore cleanup error
-      }
+      this.removeLocalFile(`${spec.filename}.part`);
+    }
+    if (this.catalog.retired) this.removeLocalFile(`${this.catalog.retired.filename}.part`);
+  }
+
+  private removeLocalFile(filename: string): void {
+    try {
+      fs.rmSync(path.join(this.localModelsDir, filename), { force: true });
+    } catch {
+      // On Windows it may still be loaded; the next load tries again
     }
   }
 
@@ -158,8 +179,13 @@ export class ModelManager {
   resolveForLoading(quality: ModelQuality): ResolvedModelPaths {
     const chosen = this.resolveModels(quality);
     if (chosen.asr.source !== 'missing') return chosen;
-    const others = FALLBACK_ORDER.map((other) => this.resolveModels(other));
-    return others.find(({ asr }) => asr.source !== 'missing') ?? chosen;
+    for (const other of FALLBACK_ORDER) {
+      const spec = this.catalog[other];
+      if (!spec) continue;
+      const asr = this.resolveSingle('asr', spec);
+      if (asr.source !== 'missing') return { ...chosen, asr };
+    }
+    return chosen;
   }
 
   /**
@@ -170,7 +196,12 @@ export class ModelManager {
     for (;;) {
       const resolved = this.resolveForLoading(quality);
       const checks = await Promise.all([resolved.asr, resolved.vad].map((file) => this.verify(file)));
-      if (checks.every(Boolean)) return resolved;
+      if (!checks.every(Boolean)) continue;
+      const { retired } = this.catalog;
+      if (retired && resolved.asr.path && resolved.asr.filename === this.catalog[quality].filename) {
+        this.removeLocalFile(retired.filename);
+      }
+      return resolved;
     }
   }
 

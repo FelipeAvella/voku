@@ -325,7 +325,9 @@ export function sanitizeSettings(raw: unknown, base: AppSettings): AppSettings {
   if (patch.pasteMethod === 'ctrl-v' || patch.pasteMethod === 'shift-insert') {
     next.pasteMethod = patch.pasteMethod;
   }
-  const quality = MODEL_QUALITIES.find((known) => known === patch.modelQuality);
+  // Up to 0.3.13 the light model was Parakeet Ultra Q4_K_M
+  const savedQuality = patch.modelQuality === 'Q4_K_M' ? 'cohere-2.0-nano' : patch.modelQuality;
+  const quality = MODEL_QUALITIES.find((known) => known === savedQuality);
   if (quality) {
     next.modelQuality = quality;
   }
