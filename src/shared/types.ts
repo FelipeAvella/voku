@@ -25,6 +25,9 @@ export interface HistoryItem {
   pasted: boolean;
 }
 
+/** From lightest to most demanding; the ids are saved in settings.json */
+export type ModelQuality = 'Q4_K_M' | 'Q8_0' | 'cohere-2.0';
+
 export interface AppSettings {
   /** Electron Accelerator format, e.g. "Alt+H" (Alt+H on Win, Option+H on macOS) */
   shortcut: string;
@@ -41,7 +44,7 @@ export interface AppSettings {
   launchAtLogin: boolean;
   streamingPreview: boolean;
   customWords: CustomWordEntry[];
-  modelQuality: 'Q8_0' | 'Q4_K_M';
+  modelQuality: ModelQuality;
   /**
    * Seconds of inactivity before terminating the speech worker and pill renderer
    * to release 100% of model RAM and GPU VRAM.
@@ -87,9 +90,18 @@ export interface ModelFileStatus {
   source: 't3-shared' | 'local-cache' | 'missing';
   sizeBytes: number;
   downloadUrl: string;
+  /** Missing because the file found is not the original, so it will be downloaded again */
+  altered?: boolean;
+}
+
+export interface ModelOption {
+  quality: ModelQuality;
+  sizeBytes: number;
+  installed: boolean;
 }
 
 export interface ModelStatusSnapshot {
+  options: ModelOption[];
   ready: boolean;
   engineLoaded: boolean;
   loading: boolean;
@@ -123,6 +135,9 @@ export interface PlatformInfo {
   isPackaged: boolean;
   accessibilityTrusted: boolean;
   t3CustomWordsAvailable: boolean;
+  recommendedModel: ModelQuality;
+  /** Enough memory and processor for the largest model */
+  canRunLargeModel: boolean;
   /** False when another app owns the shortcut, so pressing it does nothing */
   shortcutRegistered: boolean;
   /** Phase right now, for a window that opens mid-dictation */

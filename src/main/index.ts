@@ -5,7 +5,6 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
-  net,
   screen,
   session,
   shell,
@@ -31,7 +30,8 @@ import {
   pasteTextAtCursor,
   requestAccessibility,
 } from './auto-paste';
-import { DownloadProgress, ModelManager } from './model-manager';
+import { assessComputer, DownloadProgress, ModelManager } from './model-manager';
+import { fetchModelWithChromium, fetchModelWithNode } from './model-source';
 import { postProcessTranscript } from './post-processor';
 import { SettingsStore } from './settings-store';
 import { formatShortcutLabel, ShortcutManager } from './shortcut-manager';
@@ -127,6 +127,7 @@ function buildModelStatusSnapshot(): ModelStatusSnapshot {
     engineLoaded: engine.isLoaded(),
     loading: engineLoading,
     backend: engine.getBackendDescription(),
+    options: modelManager.getOptions(),
     asr: resolved.asr,
     vad: resolved.vad,
     downloadProgress: { ...downloadState },
@@ -312,7 +313,7 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
   if (resolved.asr.source === 'missing') {
     if (!autoDownloadIfMissing) {
       downloadError ??=
-        'Falta descargar el modelo Parakeet Ultra. Haz clic en "Descargar modelos" en Ajustes.';
+        'Falta descargar el modelo de voz. Haz clic en "Descargar modelos" en Ajustes.';
       broadcastModelStatus();
       return false;
     }
@@ -321,8 +322,7 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
     resolved = modelManager.resolveForLoading(settings.modelQuality);
   }
 
-  const asrPath = resolved.asr.path;
-  if (!asrPath) return false;
+  if (!resolved.asr.path) return false;
 
   engineLoading = true;
   engineError = null;
@@ -330,7 +330,23 @@ async function ensureEngineReady(autoDownloadIfMissing = false): Promise<boolean
 
   activeLoadPromise = (async () => {
     try {
-      await engine.load(asrPath, resolved.vad.path);
+      // Instant unless a file is new here: then its contents are checked first
+      let quality: AppSettings['modelQuality'];
+      let verified;
+      do {
+        quality = store.getSettings().modelQuality;
+        verified = await modelManager.verifyForLoading(quality);
+      } while (quality !== store.getSettings().modelQuality); // Changed while checking
+      const { asr, vad } = verified;
+      if (areModelsMissing()) void runModelsDownload();
+      if (!asr.path) {
+        // Set after the download starts, which clears it; it goes away once the file arrives
+        downloadError = 'El modelo de voz no era el original. Voku lo está descargando de nuevo.';
+        engineLoading = false;
+        broadcastModelStatus();
+        return false;
+      }
+      await engine.load(asr.path, vad.path);
       engineLoading = false;
       engineError = null;
       broadcastModelStatus();
@@ -633,7 +649,7 @@ function stopDictation(): void {
   engine.cancelPreview();
   broadcastStatus(
     engine.isLoaded() ? 'transcribing' : 'loading-model',
-    engine.isLoaded() ? 'Transcribiendo…' : 'Cargando Parakeet Ultra…',
+    engine.isLoaded() ? 'Transcribiendo…' : 'Cargando modelo de voz…',
   );
   safeSend(pillWindow, IPC_CHANNELS.COMMAND_CAPTURE, {
     action: 'stop',
@@ -717,7 +733,7 @@ async function handleSubmittedAudio(
 
   try {
     if (!engine.isLoaded()) {
-      broadcastStatus('loading-model', 'Cargando Parakeet Ultra…');
+      broadcastStatus('loading-model', 'Cargando modelo de voz…');
       const loaded = await ensureEngineReady(false);
       if (id !== dictationId) return;
       if (!loaded) {
@@ -960,9 +976,9 @@ function rebuildTrayMenu(): void {
   const modelSnap = buildModelStatusSnapshot();
 
   const statusLine = modelSnap.engineLoaded
-    ? `Parakeet activo (${modelSnap.backend})`
+    ? `Modelo activo (${modelSnap.backend})`
     : modelSnap.loading
-      ? 'Cargando Parakeet Ultra…'
+      ? 'Cargando modelo de voz…'
       : modelSnap.downloadProgress.active
         ? `Descargando modelo (${modelSnap.downloadProgress.percent}%)`
       : modelSnap.asr.source === 'missing'
@@ -1223,6 +1239,7 @@ function registerIpcHandlers(): void {
       arch: process.arch,
       isPackaged: app.isPackaged,
       accessibilityTrusted: isAccessibilityTrusted(false),
+      ...assessComputer(),
       t3CustomWordsAvailable: store.hasT3ClientSettings(),
       shortcutRegistered: shortcutSuspended || Boolean(shortcuts.getActiveAccelerator()),
       dictationPhase: currentPhase,
@@ -1382,8 +1399,8 @@ void app.whenReady().then(async () => {
   store = new SettingsStore(userDataDir);
   // Chromium's stack honours the system proxy and certificate store; Node's is the fallback
   modelManager = new ModelManager(app.isPackaged ? userDataDir : installedUserDataDir, [
-    (url, init) => net.fetch(url, init),
-    (url, init) => fetch(url, init),
+    fetchModelWithChromium,
+    fetchModelWithNode,
   ]);
   engine = new SpeechWorkerClient(broadcastModelStatus);
   shortcuts = new ShortcutManager();
@@ -1421,6 +1438,15 @@ void app.whenReady().then(async () => {
   }
 
   if (areModelsMissing()) void runModelsDownload();
+  // Ahead of the first dictation, which would otherwise wait for it
+  setTimeout(() => {
+    if (isQuitting || activeLoadPromise) return;
+    void modelManager.verifyForLoading(store.getSettings().modelQuality).then(() => {
+      if (isQuitting) return;
+      broadcastModelStatus();
+      if (areModelsMissing()) void runModelsDownload();
+    });
+  }, 3000);
 
   // Only preload the speech worker at startup if the user explicitly chose "never unload" (-1).
   // By default (idleUnloadSeconds >= 0), boot in deep sleep: 0 MB model RAM, 0 MB VRAM, 0 renderers!

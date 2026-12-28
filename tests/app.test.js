@@ -33,6 +33,7 @@ const { SpeechWorkerClient, EngineUnloadedError } = require('../dist/main/speech
 const { ShortcutManager } = require('../dist/main/shortcut-manager.js');
 const { AppUpdater, parseCertificateRequirement } = require('../dist/main/updater.js');
 const { parseUpdateManifest } = require('../dist/shared/update-manifest.js');
+const { openSignedFeed } = require('../dist/shared/update-signature.js');
 const { DEFAULT_SETTINGS, IPC_CHANNELS } = require('../dist/shared/types.js');
 
 function makeStoreDir(t) {
@@ -41,6 +42,17 @@ function makeStoreDir(t) {
   const dir = path.join(root, 'Voku');
   fs.mkdirSync(dir);
   return { root, dir, open: () => new SettingsStore(dir, path.join(root, 't3.json')) };
+}
+
+const crypto = require('node:crypto');
+const feedKeys = crypto.generateKeyPairSync('ed25519');
+const publicKeyOf = ({ publicKey }) =>
+  publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+const trusted = [publicKeyOf(feedKeys)];
+function signFeed(content, { privateKey } = feedKeys) {
+  const signed = JSON.stringify(content);
+  const message = Buffer.from(`voku-update-feed-v1\n${signed}`);
+  return { ...content, signed, signature: crypto.sign(null, message, privateKey).toString('base64') };
 }
 
 const item = (text) => ({
@@ -195,13 +207,53 @@ test('parseUpdateManifest drops artifacts it could not install safely', () => {
   assert.equal(parseUpdateManifest(null), null);
 });
 
+test('openSignedFeed only trusts the exact text signed with a known key', () => {
+  const content = { version: '9.0.0', platforms: {} };
+  const feed = signFeed(content);
+  assert.deepEqual(openSignedFeed(feed, trusted), content);
+  // Unsigned fields are only there for older versions and must not leak in
+  assert.deepEqual(openSignedFeed({ ...feed, version: '99.0.0' }, trusted), content);
+  // A retired key next to the current one
+  const other = crypto.generateKeyPairSync('ed25519');
+  assert.deepEqual(openSignedFeed(feed, [publicKeyOf(other), ...trusted]), content);
+
+  const forged = JSON.stringify({ ...content, version: '99.0.0' });
+  for (const bad of [
+    content,
+    { ...feed, signed: forged },
+    { ...feed, signature: '' },
+    signFeed(content, other),
+    { signed: feed.signed, signature: crypto.sign(null, Buffer.from(feed.signed), feedKeys.privateKey).toString('base64') },
+    null,
+    'x',
+  ]) {
+    assert.equal(openSignedFeed(bad, trusted), null);
+  }
+  assert.equal(openSignedFeed(feed, []), null);
+});
+
+test('AppUpdater ignores a list that Voku did not sign', async (t) => {
+  let feed = { version: '9.0.0', platforms: {} };
+  const server = require('node:http').createServer((_req, res) => res.end(JSON.stringify(feed)));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const updater = new AppUpdater(() => {}, trusted);
+  for (const other of [feed, signFeed(feed, crypto.generateKeyPairSync('ed25519'))]) {
+    feed = other;
+    const state = await updater.checkForUpdates(`http://127.0.0.1:${server.address().port}`);
+    assert.equal(state.phase, 'error');
+    assert.match(state.error, /firma de Voku/);
+    assert.equal(state.latestVersion, null);
+  }
+});
+
 test('AppUpdater says so when the new version lacks this platform', async (t) => {
   const server = require('node:http').createServer((_req, res) =>
-    res.end(JSON.stringify({ version: '9.0.0', platforms: {} })),
+    res.end(JSON.stringify(signFeed({ version: '9.0.0', platforms: {} }))),
   );
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const updater = new AppUpdater(() => {});
+  const updater = new AppUpdater(() => {}, trusted);
   const state = await updater.checkForUpdates(`http://127.0.0.1:${server.address().port}`);
   assert.equal(state.phase, 'error');
   assert.match(state.error, /9\.0\.0/);
@@ -221,7 +273,7 @@ test('AppUpdater downloads once, verifies the file and rejects a tampered one', 
     if (req.url === '/file.exe') {
       downloads++;
       res.end(served);
-    } else res.end(JSON.stringify({ version: '9.0.0', platforms: { [`${process.platform}-${process.arch}`]: artifact } }));
+    } else res.end(JSON.stringify(signFeed({ version: '9.0.0', platforms: { [`${process.platform}-${process.arch}`]: artifact } })));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const dest = path.join(os.tmpdir(), 'voku-updates', artifact.filename);
@@ -235,7 +287,7 @@ test('AppUpdater downloads once, verifies the file and rejects a tampered one', 
     fs.rmSync(dest, { force: true });
   });
   const url = `http://127.0.0.1:${server.address().port}`;
-  const updater = new AppUpdater(() => {});
+  const updater = new AppUpdater(() => {}, trusted);
   await updater.checkForUpdates(url);
   Object.defineProperty(process, 'platform', { ...platform, value: 'test' });
 

@@ -185,6 +185,8 @@ export function describeDownloadError(err: unknown, filename: string): string {
     hint = 'El disco está lleno. Libera espacio y vuelve a intentarlo.';
   } else if (LOCAL_DISK_ERRORS.has(code)) {
     hint = 'Windows, macOS o el antivirus no dejan escribir en la carpeta de destino.';
+  } else if (/desviada/.test(detail)) {
+    hint = 'Tu red está redirigiendo la descarga a otro sitio. Prueba con otra conexión.';
   } else if (/CERT|SSL|SELF_SIGNED|UNABLE_TO/i.test(detail)) {
     hint = 'Un antivirus o la red está interceptando la conexión segura.';
   } else if (/ENOTFOUND|EAI_AGAIN|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED/i.test(detail)) {
@@ -224,7 +226,7 @@ async function assertFreeSpace(dir: string, neededBytes: number): Promise<void> 
   }
 }
 
-async function hashFile(filePath: string, signal: AbortSignal): Promise<string> {
+export async function hashFile(filePath: string, signal?: AbortSignal): Promise<string> {
   const hash = crypto.createHash('sha256');
   for await (const chunk of fs.createReadStream(filePath, { signal, highWaterMark: 1 << 20 })) {
     hash.update(chunk as Buffer);

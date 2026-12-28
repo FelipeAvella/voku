@@ -433,18 +433,90 @@ export class SpeechEngine {
       transcribeOpts.vocabulary = options.vocabulary.slice(0, 64);
     }
 
-    const result = await this.asrSession.run(inputForAsr, transcribeOpts);
+    const result = await this.runWithoutLoops(inputForAsr, transcribeOpts);
+    const text = result.text.trim();
     const inferenceMs = Math.round(performance.now() - t0);
 
     return {
-      text: result.text.trim(),
+      text,
       rawText: result.rawText.trim(),
       language: result.language,
       inferenceMs,
       speechSamples: inputForAsr.length,
-      hadSpeech: result.text.trim().length > 0,
+      hadSpeech: text.length > 0,
     };
   }
+
+  /**
+   * Audio cut in the middle of a word sometimes sends the model into a loop that writes
+   * thousands of characters. A slightly different ending is usually enough to avoid it.
+   */
+  private async runWithoutLoops(
+    pcm: Float32Array,
+    options: TranscribeCppModule.TranscribeOptions,
+  ): Promise<{ text: string; rawText: string; language: string }> {
+    // Live previews are replaced a moment later, so they are not worth a second run
+    const paddings = options.signal ? [0] : [0, 0.25, 0.7];
+    const attempts: Array<{ text: string; rawText: string; language: string }> = [];
+    for (const seconds of paddings) {
+      let input = pcm;
+      if (seconds > 0) {
+        input = new Float32Array(pcm.length + Math.round(seconds * SAMPLE_RATE));
+        input.set(pcm);
+      }
+      let interrupted = false;
+      let result: TranscribeCppModule.TranscriptionResult;
+      try {
+        result = await this.asrSession!.run(input, options);
+      } catch (err) {
+        // The engine noticed the loop by itself; it hands over what it had so far
+        const partial =
+          err instanceof this.mod!.OutputTruncated ? err.partialResult : undefined;
+        if (!partial) throw err;
+        interrupted = true;
+        result = partial;
+      }
+      if (!interrupted && !isRunaway(result.text, pcm.length) && !hasRepeatedPhrase(result.text)) {
+        return result;
+      }
+      console.warn(`[SpeechEngine] Retrying a repetitive transcript (${result.text.length} characters)`);
+      attempts.push(result);
+    }
+    // Every attempt repeats something. If its length is plausible, it was probably said that way
+    const best =
+      attempts.find(({ text }) => text && !isRunaway(text, pcm.length)) ?? attempts[attempts.length - 1];
+    return { ...best, text: keepBeforeLoop(best.text, pcm.length) };
+  }
+}
+
+/** Nobody speaks this fast: normal dictation is around 15 characters per second */
+function maxPlausibleLength(samples: number): number {
+  return Math.round((samples / SAMPLE_RATE) * 30) + 40;
+}
+
+export function isRunaway(text: string, samples: number): boolean {
+  return text.length > maxPlausibleLength(samples);
+}
+
+/** The same one to four words, four or more times in a row ("10 mil 10 mil 10 mil 10 mil") */
+export function hasRepeatedPhrase(text: string): boolean {
+  const words = text.toLowerCase().split(/[\s,.;:!?¿¡…]+/).filter(Boolean);
+  for (let size = 1; size <= 4; size++) {
+    let matches = 0;
+    for (let i = size; i < words.length; i++) {
+      matches = words[i] === words[i - size] ? matches + 1 : 0;
+      if (matches >= size * 3) return true;
+    }
+  }
+  return false;
+}
+
+/** The loop never finishes a sentence, so the complete ones before it are the real dictation */
+export function keepBeforeLoop(text: string, samples: number): string {
+  if (!isRunaway(text, samples)) return text;
+  const plausible = text.slice(0, maxPlausibleLength(samples));
+  const sentences = /^[\s\S]*[.!?…](?=\s)/.exec(plausible);
+  return sentences ? sentences[0] : plausible.replace(/\s+\S*$/, '');
 }
 
 function stitchVadSegments(

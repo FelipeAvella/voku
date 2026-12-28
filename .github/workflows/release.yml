@@ -37,9 +37,11 @@ jobs:
             release/Voku Portable *.exe
           if-no-files-found: error
 
+  # Runs after Windows so that a single approval covers signing both the app and the update list
   build-mac:
+    needs: build-win
     runs-on: macos-15
-    # Holds the signing identity; restrict it to v* tags and main, with manual approval
+    # Holds the signing keys; restrict it to v* tags and main, with manual approval
     environment: release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -76,12 +78,27 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/voku-signing/voku-signing.keychain-db" || true
           rm -rf "$RUNNER_TEMP/voku-signing"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: win-artifacts
+          path: release
+      - name: Sign the update list
+        env:
+          VOKU_UPDATE_KEY: ${{ secrets.VOKU_UPDATE_KEY }}
+          INPUT_NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          if [ -n "$INPUT_NOTES" ]; then
+            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all --sign-only --notes "$INPUT_NOTES"
+          else
+            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all --sign-only
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac-artifacts
           path: |
             release/Voku-*-arm64.dmg
             release/Voku-*-arm64-mac.zip
+            release/latest.json
           if-no-files-found: error
 
   publish:
@@ -105,13 +122,13 @@ jobs:
       - name: Check that the tag matches package.json
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
-      - name: Publish GitHub Release with latest.json
+      - name: Publish GitHub Release with the signed latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_NOTES: ${{ github.event.inputs.notes }}
         run: |
           if [ -n "$INPUT_NOTES" ]; then
-            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all --notes "$INPUT_NOTES"
+            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all --signed --notes "$INPUT_NOTES"
           else
-            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all
+            node scripts/publish-github-release.mjs --repo "$GITHUB_REPOSITORY" --require-all --signed
           fi
