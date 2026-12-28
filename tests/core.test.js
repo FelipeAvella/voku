@@ -94,12 +94,12 @@ test('ModelManager prefers shared T3 Code models and falls back to the installed
   assert.equal(mm.resolveForLoading('Q8_0').asr.source, 'missing');
 
   fs.mkdirSync(shared, { recursive: true });
-  const q4 = path.join(shared, 'parakeet-ultra-Q4_K_M.gguf');
-  fs.writeFileSync(q4, 'GGUF');
-  fs.truncateSync(q4, 486_280_096); // sparse, takes no disk space
-  assert.equal(mm.resolveModels('Q4_K_M').asr.source, 't3-shared');
+  const light = path.join(shared, 'cohere-transcribe-2.0-nano-Q4_K_M.gguf');
+  fs.writeFileSync(light, 'GGUF');
+  fs.truncateSync(light, 334_728_224); // sparse, takes no disk space
+  assert.equal(mm.resolveModels('cohere-2.0-nano').asr.source, 't3-shared');
   assert.equal(mm.resolveModels('Q8_0').asr.source, 'missing');
-  assert.equal(mm.resolveForLoading('Q8_0').asr.path, q4);
+  assert.equal(mm.resolveForLoading('Q8_0').asr.path, light);
 });
 
 test('SpeechEngine loads Parakeet Ultra + Silero VAD and filters silence cleanly', async (t) => {
@@ -321,7 +321,7 @@ test('downloadResumable stops on cancel and keeps the partial for later', async 
 test('assessComputer recommends by capacity', () => {
   const { assessComputer } = require('../dist/main/model-manager.js');
   const GIB = 1024 ** 3;
-  assert.deepEqual(assessComputer(3.8 * GIB, 8), { recommendedModel: 'Q4_K_M', canRunLargeModel: false });
+  assert.deepEqual(assessComputer(3.8 * GIB, 8), { recommendedModel: 'cohere-2.0-nano', canRunLargeModel: false });
   assert.deepEqual(assessComputer(7.8 * GIB, 8), { recommendedModel: 'Q8_0', canRunLargeModel: false });
   assert.deepEqual(assessComputer(15.8 * GIB, 8), { recommendedModel: 'Q8_0', canRunLargeModel: true });
 });
@@ -330,10 +330,10 @@ test('ModelManager treats a truncated model as missing', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-trunc-'));
   try {
     const mm = new ModelManager(tmpDir, [fetch]);
-    const file = path.join(mm.getLocalModelsDir(), 'parakeet-ultra-Q4_K_M.gguf');
+    const file = path.join(mm.getLocalModelsDir(), 'cohere-transcribe-2.0-nano-Q4_K_M.gguf');
     fs.writeFileSync(file, 'GGUF');
     fs.truncateSync(file, 200 * 1024 * 1024);
-    assert.notEqual(mm.resolveModels('Q4_K_M').asr.path, file);
+    assert.notEqual(mm.resolveModels('cohere-2.0-nano').asr.path, file);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -353,7 +353,7 @@ test('ModelManager only uses files whose contents are the original ones', async 
   const asrSpec = spec('asr.gguf', MODEL);
   const catalog = {
     Q8_0: asrSpec,
-    Q4_K_M: spec('light.gguf', vad),
+    'cohere-2.0-nano': spec('light.gguf', vad),
     'cohere-2.0': spec('large.gguf', vad),
     VAD: spec('vad.gguf', vad),
   };
@@ -387,6 +387,42 @@ test('ModelManager only uses files whose contents are the original ones', async 
   fs.writeFileSync(local, fake);
   fs.utimesSync(local, stat.atime, stat.mtime);
   assert.equal((await open().verifyForLoading('Q8_0')).asr.path, null);
+});
+
+test('The previous light model keeps working until its replacement is ready', async (t) => {
+  const { sanitizeSettings } = require('../dist/main/settings-store.js');
+  const { DEFAULT_SETTINGS } = require('../dist/shared/types.js');
+  assert.equal(sanitizeSettings({ modelQuality: 'Q4_K_M' }, DEFAULT_SETTINGS).modelQuality, 'cohere-2.0-nano');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-retired-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const old = Buffer.concat([Buffer.from('GGUF'), crypto.randomBytes(500)]);
+  const spec = (filename, body) => ({
+    name: filename,
+    filename,
+    url: `https://huggingface.co/x/${filename}`,
+    sizeBytes: body.length,
+    sha256: crypto.createHash('sha256').update(body).digest('hex'),
+  });
+  const mm = new ModelManager(path.join(home, 'voku'), [async () => new Response(MODEL)], home, {
+    'cohere-2.0-nano': spec('nano.gguf', MODEL),
+    Q8_0: spec('balanced.gguf', MODEL),
+    'cohere-2.0': spec('large.gguf', MODEL),
+    retired: spec('old.gguf', old),
+    VAD: spec('vad.gguf', old),
+  });
+  const inModels = (name) => path.join(mm.getLocalModelsDir(), name);
+  fs.writeFileSync(inModels('old.gguf'), old);
+  fs.writeFileSync(inModels('vad.gguf'), old);
+  fs.writeFileSync(inModels('balanced.gguf'), MODEL);
+
+  assert.equal(mm.getOptions()[0].installed, false);
+  assert.equal((await mm.verifyForLoading('cohere-2.0-nano')).asr.path, inModels('old.gguf'));
+
+  await mm.ensureModelsDownloaded('cohere-2.0-nano');
+  assert.ok(fs.existsSync(inModels('old.gguf')), 'may still be loaded');
+  assert.equal((await mm.verifyForLoading('cohere-2.0-nano')).asr.path, inModels('nano.gguf'));
+  assert.ok(!fs.existsSync(inModels('old.gguf')));
 });
 
 test('Models are only downloaded from Hugging Face, whatever the redirects say', async (t) => {

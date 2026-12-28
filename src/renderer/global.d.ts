@@ -24,7 +24,7 @@ interface HistoryItem {
   pasted: boolean;
 }
 
-type ModelQuality = 'Q4_K_M' | 'Q8_0' | 'cohere-2.0';
+type ModelQuality = 'cohere-2.0-nano' | 'Q8_0' | 'cohere-2.0';
 
 interface AppSettings {
   shortcut: string;

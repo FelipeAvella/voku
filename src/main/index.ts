@@ -417,8 +417,10 @@ async function downloadMissingModels(): Promise<boolean> {
       },
     );
     ok = true;
-    // It may be running the other quality, used while this one was downloading
-    if (engine.isLoaded()) resetEngine();
+    // It may be running another model, or still loading it, used while this one was downloading
+    void Promise.resolve(activeLoadPromise).then(() => {
+      if (!isQuitting && engine.isLoaded()) resetEngine();
+    });
   } catch (err) {
     const cancelled = err instanceof Error && err.name === 'AbortError';
     if (!cancelled) {

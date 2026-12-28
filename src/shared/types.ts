@@ -26,7 +26,7 @@ export interface HistoryItem {
 }
 
 /** From lightest to most demanding; the ids are saved in settings.json */
-export type ModelQuality = 'Q4_K_M' | 'Q8_0' | 'cohere-2.0';
+export type ModelQuality = 'cohere-2.0-nano' | 'Q8_0' | 'cohere-2.0';
 
 export interface AppSettings {
   /** Electron Accelerator format, e.g. "Alt+H" (Alt+H on Win, Option+H on macOS) */
