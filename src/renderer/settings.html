@@ -60,7 +60,7 @@
         </nav>
 
         <div class="rail-footer">
-          <span id="railBackend">Parakeet Ultra</span>
+          <span id="railBackend">Modelo de voz</span>
           <span>100 % local, sin nube</span>
         </div>
       </aside>
@@ -74,7 +74,7 @@
         <section id="tab-status" class="panel is-active">
           <h2 class="panel-heading">Estado y prueba</h2>
           <p class="panel-lead">
-            Dicta en cualquier aplicación con tu atajo global usando Parakeet Ultra 100 % local.
+            Dicta en cualquier aplicación con tu atajo global con transcripción 100 % local.
           </p>
 
           <div id="updateAvailableBanner" class="banner is-hidden">
@@ -97,7 +97,7 @@
 
           <div id="modelMissingBanner" class="banner is-error is-hidden">
             <span id="modelMissingText">
-              Falta descargar Parakeet Ultra para comenzar a dictar.
+              Falta descargar el modelo de voz para comenzar a dictar.
             </span>
             <button id="bannerDownloadBtn" class="btn btn-primary btn-sm" type="button">
               Descargar ahora
@@ -247,7 +247,7 @@
             <div class="setting-copy">
               <div class="setting-title" id="languageSelectTitle">Idioma</div>
               <div class="setting-hint">
-                Parakeet Ultra detecta español, inglés y 23 idiomas automáticamente.
+                En automático, Voku reconoce por sí solo en qué idioma hablas.
               </div>
             </div>
             <select id="languageSelect" aria-labelledby="languageSelectTitle" class="control-select">
@@ -357,7 +357,7 @@
         <section id="tab-dictionary" class="panel">
           <h2 class="panel-heading">Diccionario y limpieza</h2>
           <p class="panel-lead">
-            Envía términos técnicos directamente al vocabulario de Parakeet Ultra y corrige alias frecuentes.
+            Enseña a Voku nombres y términos técnicos, y corrige las formas en que suele escribirlos mal.
           </p>
 
           <div class="setting-row">
@@ -428,8 +428,36 @@
         <section id="tab-models" class="panel">
           <h2 class="panel-heading">Modelos locales</h2>
           <p class="panel-lead">
-            Reutiliza automáticamente los modelos de T3 Code si ya existen en este equipo o descárgalos de HuggingFace.
+            Elige según la capacidad de tu equipo. Todos funcionan sin conexión una vez descargados.
           </p>
+
+          <fieldset id="modelChoices" class="model-choices">
+            <legend class="sr-only">Modelo de voz</legend>
+            <label class="model-choice">
+              <input type="radio" name="modelQuality" value="Q4_K_M" />
+              <span class="model-choice-copy">
+                <span class="setting-title">Liviano <span class="model-choice-tag"></span></span>
+                <span class="setting-hint">Para equipos modestos o con poco espacio. Acierta casi lo mismo que el equilibrado.</span>
+              </span>
+              <span class="model-choice-size"></span>
+            </label>
+            <label class="model-choice">
+              <input type="radio" name="modelQuality" value="Q8_0" />
+              <span class="model-choice-copy">
+                <span class="setting-title">Equilibrado <span class="model-choice-tag"></span></span>
+                <span class="setting-hint">Rápido y preciso en la mayoría de equipos. Tiene en cuenta tu diccionario mientras escucha.</span>
+              </span>
+              <span class="model-choice-size"></span>
+            </label>
+            <label class="model-choice">
+              <input type="radio" name="modelQuality" value="cohere-2.0" />
+              <span class="model-choice-copy">
+                <span class="setting-title">Máxima precisión <span class="model-choice-tag"></span></span>
+                <span class="setting-hint">Para equipos potentes. Se equivoca menos, pero tarda más, sobre todo la primera vez, y usa más memoria. De tu diccionario solo aplica los alias.</span>
+              </span>
+              <span class="model-choice-size"></span>
+            </label>
+          </fieldset>
 
           <div class="setting-row">
             <div class="setting-copy">
@@ -462,23 +490,10 @@
             </select>
           </div>
 
-          <div class="setting-row">
-            <div class="setting-copy">
-              <div class="setting-title" id="modelQualitySelectTitle">Cuantización de Parakeet Ultra</div>
-              <div class="setting-hint">
-                Q8_0 (706 MB) es exactamente el mismo modelo de T3 Code; Q4_K_M (464 MB) ahorra RAM y disco.
-              </div>
-            </div>
-            <select id="modelQualitySelect" aria-labelledby="modelQualitySelectTitle" class="control-select">
-              <option value="Q8_0">Q8_0 — Máxima fidelidad (706 MB)</option>
-              <option value="Q4_K_M">Q4_K_M — Más liviano (464 MB)</option>
-            </select>
-          </div>
-
           <div class="setting-row is-stacked">
             <div class="inline-actions" style="justify-content: space-between;">
               <div>
-                <div class="setting-title" id="asrModelName">Parakeet Ultra 0.6B</div>
+                <div class="setting-title" id="asrModelName">Modelo de voz</div>
                 <div class="setting-hint" id="asrModelMeta">Comprobando…</div>
                 <div class="model-path" id="asrModelPath"></div>
               </div>
@@ -488,7 +503,7 @@
           <div class="setting-row is-stacked">
             <div class="inline-actions" style="justify-content: space-between;">
               <div>
-                <div class="setting-title" id="vadModelName">Silero VAD v6.2</div>
+                <div class="setting-title" id="vadModelName">Detector de voz</div>
                 <div class="setting-hint" id="vadModelMeta">Comprobando…</div>
                 <div class="model-path" id="vadModelPath"></div>
               </div>

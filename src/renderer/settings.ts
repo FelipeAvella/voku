@@ -104,7 +104,8 @@
   const modelBackendText = document.getElementById('modelBackendText') as HTMLDivElement;
   const reloadEngineBtn = document.getElementById('reloadEngineBtn') as HTMLButtonElement;
   const openModelsFolderBtn = document.getElementById('openModelsFolderBtn') as HTMLButtonElement;
-  const modelQualitySelect = document.getElementById('modelQualitySelect') as HTMLSelectElement;
+  const modelChoices = document.getElementById('modelChoices') as HTMLFieldSetElement;
+  const modelRadios = [...modelChoices.querySelectorAll<HTMLInputElement>('input')];
   const asrModelName = document.getElementById('asrModelName') as HTMLDivElement;
   const asrModelMeta = document.getElementById('asrModelMeta') as HTMLDivElement;
   const asrModelPath = document.getElementById('asrModelPath') as HTMLDivElement;
@@ -234,6 +235,7 @@
   function formatBytes(bytes: number): string {
     if (!bytes) return '0 MB';
     const mb = bytes / (1024 * 1024);
+    if (mb >= 1000) return `${(mb / 1024).toFixed(1).replace('.', ',')} GB`;
     return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
   }
 
@@ -271,7 +273,7 @@
     statusLaunchAtLoginHint.textContent = loginText;
     launchAtLoginHint.textContent = loginText;
     removeFillersToggle.checked = settings.removeFillerWords;
-    modelQualitySelect.value = settings.modelQuality;
+    for (const radio of modelRadios) radio.checked = radio.value === settings.modelQuality;
     const unloadVal = String(settings.idleUnloadSeconds ?? 60);
     statusIdleUnloadSelect.value = unloadVal;
     modelIdleUnloadSelect.value = unloadVal;
@@ -314,7 +316,7 @@
       const empty = document.createElement('div');
       empty.className = 'empty-state';
       empty.textContent =
-        'Agrega nombres propios, servidores o herramientas para que Parakeet Ultra los escriba exactamente como quieres.';
+        'Agrega nombres propios, servidores o herramientas para que Voku los escriba exactamente como quieres.';
       wordList.appendChild(empty);
       return;
     }
@@ -415,6 +417,31 @@
     return 'Falta descargar';
   }
 
+  /** E.g. huggingface.co/handy-computer/parakeet-ultra-gguf */
+  function describeSource(downloadUrl: string): string {
+    const { host, pathname } = new URL(downloadUrl);
+    return host + pathname.split('/').slice(0, 3).join('/');
+  }
+
+  function renderModelChoices(options: ModelStatusSnapshot['options']): void {
+    for (const radio of modelRadios) {
+      const choice = radio.closest('.model-choice') as HTMLElement;
+      const option = options.find(({ quality }) => quality === radio.value);
+      const tag = choice.querySelector('.model-choice-tag') as HTMLElement;
+      const tooDemanding = radio.value === 'cohere-2.0' && platformInfo?.canRunLargeModel === false;
+      tag.classList.toggle('is-warning', tooDemanding);
+      tag.textContent = tooDemanding
+        ? 'Puede ir lento en este equipo'
+        : platformInfo?.recommendedModel === radio.value
+          ? 'Recomendado para este equipo'
+          : '';
+      if (!option) continue;
+      (choice.querySelector('.model-choice-size') as HTMLElement).textContent = option.installed
+        ? 'Descargado'
+        : formatBytes(option.sizeBytes);
+    }
+  }
+
   function renderModelStatus(): void {
     if (!modelStatus) return;
 
@@ -431,7 +458,7 @@
       sidebarStatusText.textContent = 'Cargando modelo…';
     } else if (modelStatus.engineLoaded) {
       sidebarDot.dataset.state = 'ready';
-      sidebarStatusText.textContent = 'Parakeet activo';
+      sidebarStatusText.textContent = 'Modelo activo';
     } else if (modelStatus.asr.source === 'missing') {
       sidebarDot.dataset.state = 'error';
       sidebarStatusText.textContent = 'Falta modelo';
@@ -462,10 +489,14 @@
       : 'Cargar ahora';
     reloadEngineBtn.disabled = modelStatus.loading || modelStatus.asr.source === 'missing';
 
+    renderModelChoices(modelStatus.options);
+
     asrModelName.textContent = modelStatus.asr.name;
     asrModelMeta.textContent =
       modelStatus.asr.source === 'missing'
-        ? 'Falta descargar desde HuggingFace'
+        ? modelStatus.asr.altered
+          ? 'El archivo encontrado no es el original. Voku descargará el correcto.'
+          : `Se descarga de ${describeSource(modelStatus.asr.downloadUrl)}`
         : `${sourceBadge(modelStatus.asr.source)} (${formatBytes(modelStatus.asr.sizeBytes)})`;
     asrModelPath.textContent = modelStatus.asr.path ?? '';
 
@@ -484,7 +515,7 @@
       !(modelStatus.asr.source === 'missing' && !modelStatus.downloadProgress.active),
     );
     modelMissingText.textContent =
-      modelStatus.error ?? 'Falta descargar Parakeet Ultra para comenzar a dictar.';
+      modelStatus.error ?? 'Falta descargar el modelo de voz para comenzar a dictar.';
 
     manualDownloadRow.classList.toggle('is-hidden', !missingAny);
     manualAsrBtn.classList.toggle('is-hidden', modelStatus.asr.source !== 'missing');
@@ -515,7 +546,7 @@
         ? modelStatus.error
         : missingAny
           ? 'Se guardarán en tu carpeta local de Voku.'
-          : 'Parakeet Ultra y Silero VAD listos para usar sin conexión.';
+          : 'Modelos listos para usar sin conexión.';
     }
   }
 
@@ -957,10 +988,8 @@
     renderHistory();
   });
 
-  modelQualitySelect.addEventListener('change', async () => {
-    await save({
-      modelQuality: modelQualitySelect.value as 'Q8_0' | 'Q4_K_M',
-    });
+  modelChoices.addEventListener('change', async (ev) => {
+    await save({ modelQuality: (ev.target as HTMLInputElement).value as ModelQuality });
     modelStatus = await window.dictadoApi.getModelStatus();
     renderModelStatus();
   });

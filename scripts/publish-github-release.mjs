@@ -8,12 +8,17 @@
  *
  * Platforms already published for this version are kept, so Windows and macOS can be
  * uploaded from different machines. --require-all fails if any platform is missing.
+ *
+ * latest.json is signed (see update-signing.mjs). GitHub Actions does it in two steps, so
+ * the job that can write releases never sees the key: --sign-only writes the signed
+ * release/latest.json and stops; --signed checks that file and uploads it as it is.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { loadSigningKey, openManifest, signManifest } from './update-signing.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,6 +43,10 @@ const notes = getFlag(
 );
 
 const requireAll = args.includes('--require-all');
+const signOnly = args.includes('--sign-only');
+const alreadySigned = args.includes('--signed');
+// Before hashing and uploading anything
+const signingKey = alreadySigned ? null : loadSigningKey();
 
 const platformFiles = [
   {
@@ -147,30 +156,59 @@ function readPublishedManifest() {
   if (!release.assets.some((asset) => asset.name === 'latest.json')) {
     return { exists: true, platforms: {} };
   }
-  const published = JSON.parse(
+  const feed = JSON.parse(
     execFileSync(
       'gh',
       ['release', 'download', tag, '--repo', repo, '--pattern', 'latest.json', '--output', '-'],
       { encoding: 'utf8' },
     ),
   );
+  // Signing again whatever is up there would vouch for files we did not build
+  const published = openManifest(feed);
   return { exists: true, platforms: published.version === version ? published.platforms : {} };
 }
 
-const published = readPublishedManifest();
+/** The list signed by the previous job, once it matches the files about to be uploaded */
+function readSignedFeed() {
+  const feed = JSON.parse(fs.readFileSync(path.join(releaseDir, 'latest.json'), 'utf8'));
+  const manifest = openManifest(feed);
+  const same =
+    manifest.version === version &&
+    Object.keys(manifest.platforms).length === Object.keys(platforms).length &&
+    Object.entries(platforms).every(([key, item]) => {
+      const listed = manifest.platforms[key];
+      return listed?.sha256 === item.sha256 && listed.size === item.size && listed.url === item.url;
+    });
+  if (!same) throw new Error('The signed latest.json does not match the files in release/.');
+  return feed;
+}
+
+const signedFeed = alreadySigned ? readSignedFeed() : null;
+const published = signOnly ? { exists: false, platforms: {} } : readPublishedManifest();
 const releaseExists = published.exists;
 
-const manifest = {
-  version,
-  releasedAt: new Date().toISOString(),
-  notes,
-  platforms: { ...published.platforms, ...platforms },
-};
+const feed =
+  signedFeed ??
+  signManifest(
+    {
+      version,
+      releasedAt: new Date().toISOString(),
+      notes,
+      platforms: { ...published.platforms, ...platforms },
+    },
+    signingKey,
+  );
 
 const manifestPath = path.join(stagingDir, 'latest.json');
-fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+fs.writeFileSync(manifestPath, `${JSON.stringify(feed, null, 2)}\n`, 'utf8');
 fs.copyFileSync(manifestPath, path.join(releaseDir, 'latest.json'));
 uploadPaths.push(manifestPath);
+
+if (signOnly) {
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+  console.log(`[publish] Signed release/latest.json for ${tag}`);
+  process.exit(0);
+}
 
 if (releaseExists) {
   console.log(`[publish] Updating existing GitHub Release ${tag} on ${repo}...`);

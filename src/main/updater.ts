@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { compareSemver } from '../shared/semver';
 import { parseUpdateManifest, PlatformArtifact, UpdateManifest } from '../shared/update-manifest';
+import { openSignedFeed } from '../shared/update-signature';
 import { fetchSecureUpdate, isSecureUpdateUrl } from '../shared/update-url';
 import {
   DEFAULT_UPDATE_FEED_URL,
@@ -25,7 +26,11 @@ export class AppUpdater {
   } | null = null;
   private activeAbort: AbortController | null = null;
 
-  constructor(onChange: (snap: UpdateStateSnapshot) => void) {
+  constructor(
+    onChange: (snap: UpdateStateSnapshot) => void,
+    /** Only tests pass their own */
+    private readonly trustedKeys?: readonly string[],
+  ) {
     this.onChange = onChange;
     this.state = {
       phase: 'idle',
@@ -86,7 +91,6 @@ export class AppUpdater {
       ? baseUrl
       : `${baseUrl}/latest.json`;
 
-    // The SHA-256 travels in this manifest, so it only protects us over HTTPS
     if (!isSecureUpdateUrl(manifestUrl)) {
       this.pendingArtifact = null;
       return this.setState({
@@ -111,7 +115,19 @@ export class AppUpdater {
         });
       }
 
-      const manifest = parseUpdateManifest(await response.json());
+      // The SHA-256 of every installer travels in here, so the list itself must be ours
+      const feed = openSignedFeed(await response.json(), this.trustedKeys);
+      if (!feed) {
+        this.pendingArtifact = null;
+        return this.setState({
+          phase: 'error',
+          error:
+            'La lista de actualizaciones no lleva la firma de Voku, así que no se instalará nada desde ahí.',
+          lastCheckedAt: Date.now(),
+        });
+      }
+
+      const manifest = parseUpdateManifest(feed);
       if (!manifest) {
         return this.setState({
           phase: 'error',

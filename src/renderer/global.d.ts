@@ -24,6 +24,8 @@ interface HistoryItem {
   pasted: boolean;
 }
 
+type ModelQuality = 'Q4_K_M' | 'Q8_0' | 'cohere-2.0';
+
 interface AppSettings {
   shortcut: string;
   activationMode: ActivationMode;
@@ -39,7 +41,7 @@ interface AppSettings {
   launchAtLogin: boolean;
   streamingPreview: boolean;
   customWords: CustomWordEntry[];
-  modelQuality: 'Q8_0' | 'Q4_K_M';
+  modelQuality: ModelQuality;
   idleUnloadSeconds: number;
   updateServerUrl: string;
   autoCheckUpdates: boolean;
@@ -78,9 +80,12 @@ interface ModelFileStatus {
   source: 't3-shared' | 'local-cache' | 'missing';
   sizeBytes: number;
   downloadUrl: string;
+  /** Missing because the file found is not the original, so it will be downloaded again */
+  altered?: boolean;
 }
 
 interface ModelStatusSnapshot {
+  options: Array<{ quality: ModelQuality; sizeBytes: number; installed: boolean }>;
   ready: boolean;
   engineLoaded: boolean;
   loading: boolean;
@@ -114,6 +119,8 @@ interface PlatformInfo {
   isPackaged: boolean;
   accessibilityTrusted: boolean;
   t3CustomWordsAvailable: boolean;
+  recommendedModel: ModelQuality;
+  canRunLargeModel: boolean;
   shortcutRegistered: boolean;
   dictationPhase: DictationPhase;
   damagedSettingsBackup: string | null;

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assessComputer, MODEL_QUALITIES } from './model-manager';
 import {
   AppSettings,
   CustomWordEntry,
@@ -158,6 +159,7 @@ export class SettingsStore {
   private loadSettings(): AppSettings {
     if (!fs.existsSync(this.settingsPath)) {
       const initial = structuredClone(DEFAULT_SETTINGS);
+      initial.modelQuality = assessComputer().recommendedModel;
       // Merge any custom words already configured in T3 Code on first launch
       const t3Words = readT3CustomWordsQuietly(this.t3SettingsPath);
       if (t3Words.length > 0) {
@@ -323,8 +325,9 @@ export function sanitizeSettings(raw: unknown, base: AppSettings): AppSettings {
   if (patch.pasteMethod === 'ctrl-v' || patch.pasteMethod === 'shift-insert') {
     next.pasteMethod = patch.pasteMethod;
   }
-  if (patch.modelQuality === 'Q8_0' || patch.modelQuality === 'Q4_K_M') {
-    next.modelQuality = patch.modelQuality;
+  const quality = MODEL_QUALITIES.find((known) => known === patch.modelQuality);
+  if (quality) {
+    next.modelQuality = quality;
   }
   if (typeof patch.idleUnloadSeconds === 'number' && Number.isFinite(patch.idleUnloadSeconds)) {
     next.idleUnloadSeconds = Math.min(86_400, Math.max(-1, patch.idleUnloadSeconds));

@@ -104,7 +104,7 @@ test('ModelManager prefers shared T3 Code models and falls back to the installed
 
 test('SpeechEngine loads Parakeet Ultra + Silero VAD and filters silence cleanly', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-eng-'));
-  const mm = new ModelManager(tmpDir);
+  const mm = new ModelManager(tmpDir, [fetch]);
   const resolved = mm.resolveModels('Q8_0');
 
   if (!resolved.asr.path) {
@@ -131,6 +131,52 @@ test('SpeechEngine loads Parakeet Ultra + Silero VAD and filters silence cleanly
     engine.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('SpeechEngine never returns a transcript stuck in a loop', async () => {
+  const { hasRepeatedPhrase, isRunaway, keepBeforeLoop } = require('../dist/main/speech-engine.js');
+  const seconds = (n) => n * 16000;
+  const loop = `La mesa mide 10 mm. Hola, esta es una ${'médica '.repeat(500)}`;
+  assert.equal(isRunaway(loop, seconds(12)), true);
+  assert.equal(isRunaway('Una frase dicha muy rápido, casi sin respirar entre palabras.', seconds(2)), false);
+  assert.equal(keepBeforeLoop(loop, seconds(12)), 'La mesa mide 10 mm.');
+  assert.ok(keepBeforeLoop('médica '.repeat(500), seconds(2)).length <= 100);
+
+  const short = 'La mesa mide 10 mil 10 mil 10 mil 10 mil 80 mm.';
+  assert.equal(hasRepeatedPhrase(short), true);
+  assert.equal(hasRepeatedPhrase('Vale 100 000 100 000 100 000 100 000 en total.'), true);
+  assert.equal(hasRepeatedPhrase('No, no, no. Eso es muy muy grande y ya, ya está.'), false);
+
+  class OutputTruncated extends Error {
+    partialResult = result('A medias');
+  }
+  const result = (text) => ({ text, rawText: text, language: 'es' });
+  const speech = Float32Array.from({ length: seconds(12) }, (_, i) => Math.sin(i / 10) / 2);
+  const run = async (answers, preview = false) => {
+    const lengths = [];
+    const engine = new SpeechEngine();
+    engine.mod = { OutputTruncated };
+    engine.asrSession = {
+      run: async (pcm) => {
+        lengths.push(pcm.length);
+        const answer = answers[lengths.length - 1];
+        if (answer instanceof Error) throw answer;
+        return result(answer);
+      },
+    };
+    const options = { language: 'es', useVad: false, vocabulary: [] };
+    const out = await engine[preview ? 'transcribePreview' : 'transcribeFinal'](speech, options);
+    return { text: out.text, runs: lengths.length, longer: lengths.at(-1) > lengths[0] };
+  };
+  assert.deepEqual(await run(['Todo bien.']), { text: 'Todo bien.', runs: 1, longer: false });
+  assert.deepEqual(await run([loop, 'Todo bien.']), { text: 'Todo bien.', runs: 2, longer: true });
+  assert.deepEqual(await run([loop, loop, loop]), { text: 'La mesa mide 10 mm.', runs: 3, longer: true });
+  assert.deepEqual(await run([new OutputTruncated(), 'Todo bien.']), { text: 'Todo bien.', runs: 2, longer: true });
+  assert.equal((await run([loop, short, 'Todo bien.'])).text, 'Todo bien.');
+  // Said that way on purpose: it comes out the same every time and is kept
+  assert.equal((await run(['No no no no.', 'No no no no.', 'No no no no.'])).text, 'No no no no.');
+  assert.equal((await run([loop], true)).runs, 1);
+  await assert.rejects(run([new Error('GPU perdida')]), /GPU perdida/);
 });
 
 test('isSecureUpdateUrl rejects plain HTTP feeds except loopback', () => {
@@ -272,10 +318,18 @@ test('downloadResumable stops on cancel and keeps the partial for later', async 
   assert.equal(fs.statSync(`${destPath}.part`).size, 100_000);
 });
 
+test('assessComputer recommends by capacity', () => {
+  const { assessComputer } = require('../dist/main/model-manager.js');
+  const GIB = 1024 ** 3;
+  assert.deepEqual(assessComputer(3.8 * GIB, 8), { recommendedModel: 'Q4_K_M', canRunLargeModel: false });
+  assert.deepEqual(assessComputer(7.8 * GIB, 8), { recommendedModel: 'Q8_0', canRunLargeModel: false });
+  assert.deepEqual(assessComputer(15.8 * GIB, 8), { recommendedModel: 'Q8_0', canRunLargeModel: true });
+});
+
 test('ModelManager treats a truncated model as missing', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-trunc-'));
   try {
-    const mm = new ModelManager(tmpDir);
+    const mm = new ModelManager(tmpDir, [fetch]);
     const file = path.join(mm.getLocalModelsDir(), 'parakeet-ultra-Q4_K_M.gguf');
     fs.writeFileSync(file, 'GGUF');
     fs.truncateSync(file, 200 * 1024 * 1024);
@@ -283,4 +337,88 @@ test('ModelManager treats a truncated model as missing', () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('ModelManager only uses files whose contents are the original ones', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'voku-verify-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const vad = Buffer.concat([Buffer.from('GGUF'), crypto.randomBytes(500)]);
+  const spec = (filename, body) => ({
+    name: filename,
+    filename,
+    url: `https://huggingface.co/x/${filename}`,
+    sizeBytes: body.length,
+    sha256: crypto.createHash('sha256').update(body).digest('hex'),
+  });
+  const asrSpec = spec('asr.gguf', MODEL);
+  const catalog = {
+    Q8_0: asrSpec,
+    Q4_K_M: spec('light.gguf', vad),
+    'cohere-2.0': spec('large.gguf', vad),
+    VAD: spec('vad.gguf', vad),
+  };
+  let downloads = 0;
+  const fetcher = async () => (downloads++, new Response(MODEL));
+  const open = () => new ModelManager(path.join(home, 'voku'), [fetcher], home, catalog);
+  const mm = open();
+  const shared = path.join(home, '.t3', 'userdata', 'speech', 'models', 'asr.gguf');
+  const local = path.join(mm.getLocalModelsDir(), 'asr.gguf');
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.writeFileSync(path.join(mm.getLocalModelsDir(), 'vad.gguf'), vad);
+
+  // Same size and valid header, other contents
+  const fake = Buffer.from(MODEL);
+  fake[9000] ^= 1;
+  fs.writeFileSync(shared, fake);
+  fs.writeFileSync(local, fake);
+  assert.equal(mm.resolveModels('Q8_0').asr.path, shared);
+  const resolved = await mm.verifyForLoading('Q8_0');
+  assert.equal(resolved.asr.path, null);
+  assert.equal(resolved.asr.altered, true);
+  assert.ok(resolved.vad.path);
+
+  await mm.ensureModelsDownloaded('Q8_0');
+  assert.equal(downloads, 1);
+  assert.equal((await mm.verifyForLoading('Q8_0')).asr.path, local);
+  assert.deepEqual(fs.readFileSync(shared), fake, 'files of other apps are left alone');
+
+  // Remembered after a restart, but not if the file changes later, even with its old date
+  const stat = fs.statSync(local);
+  fs.writeFileSync(local, fake);
+  fs.utimesSync(local, stat.atime, stat.mtime);
+  assert.equal((await open().verifyForLoading('Q8_0')).asr.path, null);
+});
+
+test('Models are only downloaded from Hugging Face, whatever the redirects say', async (t) => {
+  const { isTrustedModelUrl, fetchModelWithNode } = require('../dist/main/model-source.js');
+  for (const url of [
+    'https://huggingface.co/handy-computer/x',
+    'https://us.aws.cdn.hf.co/xet/1?sig=a',
+    'https://cdn-lfs.huggingface.co/a',
+  ]) {
+    assert.equal(isTrustedModelUrl(url), true, url);
+  }
+  for (const url of [
+    'http://huggingface.co/x',
+    'https://huggingface.co.evil.com/x',
+    'https://evilhf.co/x',
+    'https://hf.space/x',
+    'https://huggingface.co@evil.com/x',
+    'https://user:pass@huggingface.co/x',
+    'https://huggingface.co:8443/x',
+    'file:///etc/passwd',
+    'nope',
+  ]) {
+    assert.equal(isTrustedModelUrl(url), false, url);
+  }
+
+  const visited = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    visited.push(url);
+    const to = { 'https://huggingface.co/ok': 'https://cdn.hf.co/file', 'https://huggingface.co/bad': 'https://evil.com/file' }[url];
+    return to ? new Response(null, { status: 302, headers: { location: to } }) : new Response('done');
+  });
+  assert.equal(await (await fetchModelWithNode('https://huggingface.co/ok', {})).text(), 'done');
+  await assert.rejects(fetchModelWithNode('https://huggingface.co/bad', {}), /desviada a evil\.com/);
+  assert.equal(visited.includes('https://evil.com/file'), false);
 });

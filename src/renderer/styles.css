@@ -701,6 +701,82 @@ body.console-body {
   outline-offset: 2px;
 }
 
+/* Read by screen readers only */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Speech model picker: one list, not three cards */
+.model-choices {
+  margin: 0 0 8px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface-well);
+}
+
+.model-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+.model-choice + .model-choice {
+  border-top: 1px solid var(--border-hairline);
+}
+
+.model-choice:hover {
+  background: var(--surface-hover);
+}
+
+.model-choice input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--voku-jade);
+}
+
+.model-choice-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-choice-copy > span {
+  display: block;
+}
+
+.model-choice .setting-hint {
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.model-choice-tag {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--voku-jade);
+}
+
+.model-choice-tag.is-warning {
+  color: var(--signal-warn);
+}
+
+.model-choice-size {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Live mic level meter */
 .meter-track {
   width: 100%;
