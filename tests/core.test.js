@@ -414,8 +414,9 @@ test('The previous light model keeps working until its replacement is ready', as
   const inModels = (name) => path.join(mm.getLocalModelsDir(), name);
   fs.writeFileSync(inModels('old.gguf'), old);
   fs.writeFileSync(inModels('vad.gguf'), old);
+  fs.writeFileSync(inModels('balanced.gguf'), MODEL);
 
-  assert.ok(mm.getOptions().every(({ installed }) => !installed));
+  assert.equal(mm.getOptions()[0].installed, false);
   assert.equal((await mm.verifyForLoading('cohere-2.0-nano')).asr.path, inModels('old.gguf'));
 
   await mm.ensureModelsDownloaded('cohere-2.0-nano');

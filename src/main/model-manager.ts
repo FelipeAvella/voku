@@ -84,8 +84,11 @@ const MODEL_CATALOG: ModelCatalog = {
 };
 
 export const MODEL_QUALITIES: ModelQuality[] = ['cohere-2.0-nano', 'Q8_0', 'cohere-2.0'];
-/** The largest one last: this computer may not be up to it */
-const FALLBACK_ORDER = ['Q8_0', 'cohere-2.0-nano', 'retired', 'cohere-2.0'] as const;
+/**
+ * The retired one first: it is only here if it was in use, perhaps because Q8_0 is too much for
+ * this computer. The largest one last for the same reason.
+ */
+const FALLBACK_ORDER = ['retired', 'Q8_0', 'cohere-2.0-nano', 'cohere-2.0'] as const;
 
 const GIB = 1024 ** 3;
 
